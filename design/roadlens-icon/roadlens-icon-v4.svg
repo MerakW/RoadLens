@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1254 1254" fill="none">
+  <title>RoadLens</title>
+  <desc>A perspective road inside a recording viewfinder.</desc>
+  <defs>
+    <linearGradient id="coral" x1="0" y1="0" x2="1254" y2="1254" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF5D46"/>
+      <stop offset="1" stop-color="#EE3035"/>
+    </linearGradient>
+  </defs>
+  <path id="background" d="M0 0h1254v1254H0z" fill="url(#coral)"/>
+  <g id="road-viewfinder" transform="translate(0 -10)">
+    <path id="frame" d="M387 386H285C254 386 229 411 229 444V533M867 386H969C1000 386 1025 411 1025 444V533M229 742V834C229 865 254 891 285 891H387M1025 742V834C1025 865 1000 891 969 891H867" stroke="#FFFBF4" stroke-width="52" stroke-linecap="round"/>
+    <g id="road" fill="#FFFBF4">
+      <path id="left-edge" d="M574 528Q581 522 586 526Q592 530 585 539L393 796C382 816 342 815 337 794Q332 780 344 766Z"/>
+      <path id="right-edge" transform="translate(1254 0) scale(-1 1)" d="M574 528Q581 522 586 526Q592 530 585 539L393 796C382 816 342 815 337 794Q332 780 344 766Z"/>
+      <path id="center-line" d="M606 596Q608 590 615 590H639Q646 590 648 596L660 631Q664 642 653 642H601Q590 642 594 631ZM590 712Q593 703 603 703H651Q661 703 664 712L686 775Q690 790 675 790H579Q564 790 568 775Z"/>
+    </g>
+  </g>
+</svg>

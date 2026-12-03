@@ -1,8 +1,11 @@
 <?xml version='1.0' encoding='utf-8'?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
-    <group android:scaleX=".86" android:scaleY=".86" android:translateX="71.68" android:translateY="71.68">
-        <path android:pathData="M506 178C690.5 178 840 327.5 840 512 840 623 786 724 704 785L519 526 703 699C753 649 783 583 783 512 783 359 659 235 506 235S229 359 229 512C229 583 259 649 310 699L505 526 316 785C226 724 172 623 172 512 172 327.5 321.5 178 506 178Z" android:fillColor="#FFFFFFFF" />
-        <path android:pathData="M508 579h9l8 46h-26zM492 670h28l33 118h-83z" android:fillColor="#FFFFFFFF" />
-        <path android:pathData="M781 281A47 47 0 1 1 687 281A47 47 0 1 1 781 281Z" android:fillColor="#FFFFFFFF" />
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1254" android:viewportHeight="1254">
+    <group android:scaleX=".74" android:scaleY=".74" android:translateX="163.02" android:translateY="155.62">
+        <path android:pathData="M387 386H285C254 386 229 411 229 444V533M867 386H969C1000 386 1025 411 1025 444V533M229 742V834C229 865 254 891 285 891H387M1025 742V834C1025 865 1000 891 969 891H867" android:strokeColor="#FFFFFF" android:strokeWidth="52" android:strokeLineCap="round" android:fillColor="#00000000" />
+        <path android:pathData="M574 528Q581 522 586 526Q592 530 585 539L393 796C382 816 342 815 337 794Q332 780 344 766Z" android:fillColor="#FFFFFF" />
+        <group android:translateX="1254" android:scaleX="-1">
+            <path android:pathData="M574 528Q581 522 586 526Q592 530 585 539L393 796C382 816 342 815 337 794Q332 780 344 766Z" android:fillColor="#FFFFFF" />
+        </group>
+        <path android:pathData="M606 596Q608 590 615 590H639Q646 590 648 596L660 631Q664 642 653 642H601Q590 642 594 631ZM590 712Q593 703 603 703H651Q661 703 664 712L686 775Q690 790 675 790H579Q564 790 568 775Z" android:fillColor="#FFFFFF" />
     </group>
 </vector>

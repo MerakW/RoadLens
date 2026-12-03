@@ -1,41 +1,11 @@
 <?xml version='1.0' encoding='utf-8'?>
-<vector xmlns:aapt="http://schemas.android.com/aapt" xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
-    <group android:scaleX=".86" android:scaleY=".86" android:translateX="71.68" android:translateY="71.68">
-        <path android:pathData="M506 178C690.5 178 840 327.5 840 512 840 623 786 724 704 785L519 526 703 699C753 649 783 583 783 512 783 359 659 235 506 235S229 359 229 512C229 583 259 649 310 699L505 526 316 785C226 724 172 623 172 512 172 327.5 321.5 178 506 178Z">
-            <aapt:attr name="android:fillColor">
-                <gradient android:type="linear" android:startX="250" android:startY="190" android:endX="760" android:endY="790">
-                    <item android:offset="0" android:color="#FFF6F2EC" />
-                    <item android:offset="0.52" android:color="#FFEEECE7" />
-                    <item android:offset="1" android:color="#FFF5F1EB" />
-                </gradient>
-            </aapt:attr>
-        </path>
-        <path android:pathData="M508 579h9l8 46h-26zM492 670h28l33 118h-83z">
-            <aapt:attr name="android:fillColor">
-                <gradient android:type="linear" android:startX="250" android:startY="190" android:endX="760" android:endY="790">
-                    <item android:offset="0" android:color="#FFF6F2EC" />
-                    <item android:offset="0.52" android:color="#FFEEECE7" />
-                    <item android:offset="1" android:color="#FFF5F1EB" />
-                </gradient>
-            </aapt:attr>
-        </path>
-        <path android:pathData="M276 584C247 505 282 385 360 322 433 263 514 265 579 285 483 278 413 315 360 366 301 422 276 498 276 584Z">
-            <aapt:attr name="android:fillColor">
-                <gradient android:type="linear" android:startX="320" android:startY="312" android:endX="460" android:endY="475">
-                    <item android:offset="0" android:color="#B2AAA9A6" />
-                    <item android:offset="0.52" android:color="#45707171" />
-                    <item android:offset="1" android:color="#00151719" />
-                </gradient>
-            </aapt:attr>
-        </path>
-        <path android:pathData="M781 281A47 47 0 1 1 687 281A47 47 0 1 1 781 281Z" android:fillColor="#FF0B0D0F" android:strokeColor="#FF0B0D0F" android:strokeWidth="9" />
-        <path android:pathData="M781 281A47 47 0 1 1 687 281A47 47 0 1 1 781 281Z">
-            <aapt:attr name="android:fillColor">
-                <gradient android:type="linear" android:startX="700" android:startY="242" android:endX="765" android:endY="320">
-                    <item android:offset="0" android:color="#FFFF5D4E" />
-                    <item android:offset="1" android:color="#FFFF4439" />
-                </gradient>
-            </aapt:attr>
-        </path>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1254" android:viewportHeight="1254">
+    <group android:scaleX=".74" android:scaleY=".74" android:translateX="163.02" android:translateY="155.62">
+        <path android:pathData="M387 386H285C254 386 229 411 229 444V533M867 386H969C1000 386 1025 411 1025 444V533M229 742V834C229 865 254 891 285 891H387M1025 742V834C1025 865 1000 891 969 891H867" android:strokeColor="#FFFBF4" android:strokeWidth="52" android:strokeLineCap="round" android:fillColor="#00000000" />
+        <path android:pathData="M574 528Q581 522 586 526Q592 530 585 539L393 796C382 816 342 815 337 794Q332 780 344 766Z" android:fillColor="#FFFBF4" />
+        <group android:translateX="1254" android:scaleX="-1">
+            <path android:pathData="M574 528Q581 522 586 526Q592 530 585 539L393 796C382 816 342 815 337 794Q332 780 344 766Z" android:fillColor="#FFFBF4" />
+        </group>
+        <path android:pathData="M606 596Q608 590 615 590H639Q646 590 648 596L660 631Q664 642 653 642H601Q590 642 594 631ZM590 712Q593 703 603 703H651Q661 703 664 712L686 775Q690 790 675 790H579Q564 790 568 775Z" android:fillColor="#FFFBF4" />
     </group>
 </vector>
