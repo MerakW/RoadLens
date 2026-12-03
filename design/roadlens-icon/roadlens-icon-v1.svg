@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>RoadLens</title>
+  <desc>A warm white lens merges into a perspective road on graphite black, with a red recording indicator.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0D0F11"/>
+      <stop offset="1" stop-color="#080A0C"/>
+    </linearGradient>
+    <linearGradient id="ivory" x1="250" y1="190" x2="760" y2="790" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F6F2EC"/>
+      <stop offset="0.52" stop-color="#EEECE7"/>
+      <stop offset="1" stop-color="#F5F1EB"/>
+    </linearGradient>
+    <linearGradient id="reflection" x1="320" y1="312" x2="460" y2="475" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#AAA9A6" stop-opacity="0.7"/>
+      <stop offset="0.52" stop-color="#707171" stop-opacity="0.27"/>
+      <stop offset="1" stop-color="#151719" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="recording-red" x1="700" y1="242" x2="765" y2="320" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF5D4E"/>
+      <stop offset="1" stop-color="#FF4439"/>
+    </linearGradient>
+  </defs>
+  <path id="background-surface" fill="url(#background)" d="M0 0h1024v1024H0z"/>
+  <g id="lens-and-road" fill="url(#ivory)">
+    <path id="lens-rim-and-road-edges" d="M506 178C690.5 178 840 327.5 840 512 840 623 786 724 704 785L519 526 703 699C753 649 783 583 783 512 783 359 659 235 506 235S229 359 229 512C229 583 259 649 310 699L505 526 316 785C226 724 172 623 172 512 172 327.5 321.5 178 506 178Z"/>
+    <path id="road-center-line" d="M508 579h9l8 46h-26zM492 670h28l33 118h-83z"/>
+  </g>
+  <path id="lens-reflection" fill="url(#reflection)" d="M276 584C247 505 282 385 360 322 433 263 514 265 579 285 483 278 413 315 360 366 301 422 276 498 276 584Z"/>
+  <circle id="recording-indicator" cx="734" cy="281" r="47" fill="url(#recording-red)" stroke="#0B0D0F" stroke-width="9" paint-order="stroke fill"/>
+</svg>

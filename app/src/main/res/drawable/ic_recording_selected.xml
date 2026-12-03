@@ -1,0 +1,8 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp" android:height="28dp" android:viewportWidth="28" android:viewportHeight="28">
+    <path android:fillColor="@color/roadlens_primary"
+        android:pathData="M14,0a14,14 0,1 0,0 28a14,14 0,1 0,0 -28" />
+    <path android:strokeColor="@color/roadlens_on_primary" android:strokeWidth="2.5"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M8,14l4,4l8,-8" />
+</vector>

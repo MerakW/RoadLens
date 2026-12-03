@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/roadlens_outline">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/roadlens_surface_container" />
+            <corners android:radius="@dimen/shape_control_corner_radius" />
+        </shape>
+    </item>
+</ripple>

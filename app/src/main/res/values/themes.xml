@@ -1,0 +1,45 @@
+<resources>
+    <style name="Theme.RoadLens" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="colorPrimary">@color/roadlens_primary</item>
+        <item name="colorOnPrimary">@color/roadlens_on_primary</item>
+        <item name="colorPrimaryContainer">@color/roadlens_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/roadlens_on_primary_container</item>
+        <item name="colorSecondary">@color/roadlens_secondary</item>
+        <item name="colorOnSecondary">@color/roadlens_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/roadlens_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/roadlens_on_secondary_container</item>
+        <item name="colorSurface">@color/roadlens_surface</item>
+        <item name="colorSurfaceDim">@color/roadlens_surface_dim</item>
+        <item name="colorSurfaceBright">@color/roadlens_surface_bright</item>
+        <item name="colorSurfaceContainerLowest">@color/roadlens_surface_container_lowest</item>
+        <item name="colorSurfaceContainerLow">@color/roadlens_surface_container_low</item>
+        <item name="colorSurfaceContainer">@color/roadlens_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/roadlens_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/roadlens_surface_container_highest</item>
+        <item name="colorSurfaceVariant">@color/roadlens_surface_container_highest</item>
+        <item name="colorOnSurface">@color/roadlens_on_surface</item>
+        <item name="colorOnSurfaceVariant">@color/roadlens_on_surface_variant</item>
+        <item name="colorOutline">@color/roadlens_outline</item>
+        <item name="colorError">@color/roadlens_error</item>
+        <item name="colorOnError">@color/roadlens_on_error</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:colorAccent">@color/roadlens_primary</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <style name="ShapeAppearanceOverlay.RoadLens.Thumbnail" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">@dimen/shape_small_corner_radius</item>
+    </style>
+
+    <style name="Widget.RoadLens.TextInputLayout.ExposedDropdown" parent="Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu">
+        <item name="boxCornerRadiusTopStart">@dimen/shape_control_corner_radius</item>
+        <item name="boxCornerRadiusTopEnd">@dimen/shape_control_corner_radius</item>
+        <item name="boxCornerRadiusBottomStart">@dimen/shape_control_corner_radius</item>
+        <item name="boxCornerRadiusBottomEnd">@dimen/shape_control_corner_radius</item>
+    </style>
+</resources>

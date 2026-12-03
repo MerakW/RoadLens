@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="roadlens_primary">#FFFFB4AB</color>
+    <color name="roadlens_on_primary">#FF690005</color>
+    <color name="roadlens_primary_container">#FF93000A</color>
+    <color name="roadlens_on_primary_container">#FFFFDAD6</color>
+    <color name="roadlens_secondary">#FFC7C5DD</color>
+    <color name="roadlens_on_secondary">#FF303047</color>
+    <color name="roadlens_secondary_container">#FF47465F</color>
+    <color name="roadlens_on_secondary_container">#FFE3E1F9</color>
+    <color name="roadlens_surface">#FF0F1113</color>
+    <color name="roadlens_surface_dim">#FF0F1113</color>
+    <color name="roadlens_surface_bright">#FF35373B</color>
+    <color name="roadlens_surface_container_lowest">#FF0A0C0E</color>
+    <color name="roadlens_surface_container_low">#FF17191C</color>
+    <color name="roadlens_surface_container">#FF1B1D20</color>
+    <color name="roadlens_surface_container_high">#FF25272B</color>
+    <color name="roadlens_surface_container_highest">#FF303238</color>
+    <color name="roadlens_on_surface">#FFE2E2E5</color>
+    <color name="roadlens_on_surface_variant">#FFC6C6CA</color>
+    <color name="roadlens_outline">#FF8F9095</color>
+    <color name="roadlens_error">#FFFFB4AB</color>
+    <color name="roadlens_on_error">#FF690005</color>
+    <color name="recording_incident_container">#FF7D2027</color>
+    <color name="recording_manual_container">#FF6A4C00</color>
+    <color name="recording_loop_container">#FF303238</color>
+    <color name="recording_unknown_container">#FF47465F</color>
+    <color name="record_button_ready">#FFD32F2F</color>
+    <color name="record_button_starting">#FF8A4B00</color>
+    <color name="record_button_recording">#FF1B1D20</color>
+    <color name="record_button_stopping">#FF303238</color>
+    <color name="record_button_content">#FFFFFFFF</color>
+    <color name="record_button_accent">#FFFF5449</color>
+    <color name="record_button_muted">#FF8F9095</color>
+</resources>
