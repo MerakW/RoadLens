@@ -16,6 +16,8 @@ local.properties
 !.env.example
 /dist/
 *.md
+!README.md
+!README.zh-CN.md
 *.txt
 !CMakeLists.txt
 !requirements.txt
