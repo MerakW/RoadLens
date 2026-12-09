@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -167,12 +168,19 @@ class MainActivity : AppCompatActivity(), RecordingService.Client {
             val service = recordingService ?: return@setOnClickListener
             if (service.currentSnapshot().carModeArmed) {
                 service.disarmCarMode()
-            } else if (!service.armCarMode()) {
-                Snackbar.make(
-                    binding.root,
-                    R.string.car_mode_unavailable,
-                    Snackbar.LENGTH_LONG,
-                ).show()
+            } else {
+                val error = service.armCarMode() ?: return@setOnClickListener
+                val snackbar = Snackbar.make(binding.root, error, Snackbar.LENGTH_LONG)
+                if (error != R.string.car_mode_unavailable) {
+                    snackbar.setAction(R.string.settings) {
+                        when (error) {
+                            R.string.car_wifi_location_off ->
+                                startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                            else -> openSettings()
+                        }
+                    }
+                }
+                snackbar.show()
             }
         }
 
@@ -180,16 +188,22 @@ class MainActivity : AppCompatActivity(), RecordingService.Client {
             startActivity(Intent(this, RecordingsActivity::class.java))
         }
 
-        binding.settingsButton.setOnClickListener {
-            startActivity(
-                Intent(this, SettingsActivity::class.java)
-                    .putExtra(SettingsActivity.EXTRA_RECORDING_ACTIVE, recordingSessionActive),
-            )
-        }
+        binding.settingsButton.setOnClickListener { openSettings() }
 
         updateManualSaveControls(canSave = false)
         updateStorageText()
         ensureRequiredPermissions()
+    }
+
+    private fun openSettings() {
+        startActivity(
+            Intent(this, SettingsActivity::class.java)
+                .putExtra(SettingsActivity.EXTRA_RECORDING_ACTIVE, recordingSessionActive)
+                .putExtra(
+                    SettingsActivity.EXTRA_CAR_MODE_ARMED,
+                    recordingService?.currentSnapshot()?.carModeArmed == true,
+                ),
+        )
     }
 
     override fun onStart() {

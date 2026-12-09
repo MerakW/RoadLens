@@ -115,7 +115,7 @@ class SensorTelemetryRecorder : AutoCloseable {
     fun writeEventLog(videoFile: File, startMs: Long, endMs: Long): Boolean {
         val rows = synchronized(historyLock) {
             recentRows.filter { it.wallTimeMs in startMs..endMs }
-        }
+        }.sortedBy { it.wallTimeMs }
         if (rows.isEmpty()) return false
         return runCatching {
             sidecarFor(videoFile).bufferedWriter().use { output ->

@@ -60,6 +60,12 @@ class IncidentMotionDetector(
         val vertical: Float,
     )
 
+    private data class PendingImpact(
+        val reading: Reading,
+        var sawUpwardBump: Boolean = false,
+        var sawDownwardBump: Boolean = false,
+    )
+
     private val sensorManager = context.applicationContext
         .getSystemService(SensorManager::class.java)
     private val linearAccelerationSensor =
@@ -75,6 +81,9 @@ class IncidentMotionDetector(
     private var armedAtMs = Long.MAX_VALUE
     private var lastIncidentAtMs = Long.MIN_VALUE
     private var sustainedStartedAtMs = 0L
+    private var pendingImpact: PendingImpact? = null
+    private var lastUpwardBumpNanos: Long? = null
+    private var lastDownwardBumpNanos: Long? = null
     private var latestRotation = 0f
     private var latestRotationX = 0f
     private var latestRotationY = 0f
@@ -129,6 +138,9 @@ class IncidentMotionDetector(
         if (running) sensorManager.unregisterListener(this)
         running = false
         sustainedStartedAtMs = 0L
+        pendingImpact = null
+        lastUpwardBumpNanos = null
+        lastDownwardBumpNanos = null
         latestRotation = 0f
         latestRotationX = 0f
         latestRotationY = 0f
@@ -210,7 +222,6 @@ class IncidentMotionDetector(
         val combined = horizontalMagnitude >= thresholds.combinedHorizontalAcceleration &&
             now - latestRotationAtMs <= ROTATION_READING_MAX_AGE_MS &&
             latestRotation >= thresholds.combinedRotation
-        val triggered = !detectionSuppressed && (impact || sustained || combined)
         val reading = Reading(
             wallTimeMs = System.currentTimeMillis(),
             elapsedRealtimeNanos = event.timestamp,
@@ -229,15 +240,61 @@ class IncidentMotionDetector(
             impactCandidate = impact,
             sustainedCandidate = sustained,
             combinedCandidate = combined,
-            thresholdTriggered = triggered,
+            thresholdTriggered = false,
         )
-        onSample(reading)
-
-        if (triggered) {
-            lastIncidentAtMs = now
-            sustainedStartedAtMs = 0L
-            onIncident(reading)
+        val confirmed = if (detectionSuppressed) null else confirmIncident(reading)
+        if (confirmed == null) {
+            onSample(reading)
+            return
         }
+
+        lastIncidentAtMs = now
+        sustainedStartedAtMs = 0L
+        pendingImpact = null
+        onSample(reading.copy(thresholdTriggered = true))
+        onIncident(confirmed.copy(thresholdTriggered = true))
+    }
+
+    private fun confirmIncident(reading: Reading): Reading? {
+        val vertical = reading.verticalMetersPerSecondSquared
+        val upward = (vertical ?: 0f) > 0f
+        val previousSame = if (upward) lastUpwardBumpNanos else lastDownwardBumpNanos
+        val previousOpposite = if (upward) lastDownwardBumpNanos else lastUpwardBumpNanos
+        if (reading.verticalDominantBump && vertical != null) {
+            if (upward) lastUpwardBumpNanos = reading.elapsedRealtimeNanos
+            else lastDownwardBumpNanos = reading.elapsedRealtimeNanos
+        }
+        val immediateImpact = reading.impactCandidate &&
+            (reading.accelerationMetersPerSecondSquared >= thresholds.verticalOnlyImpactAcceleration ||
+                vertical == null)
+        if (immediateImpact || reading.sustainedCandidate || reading.combinedCandidate) return reading
+
+        val pending = pendingImpact
+        if (pending != null) {
+            val elapsedNanos = reading.elapsedRealtimeNanos - pending.reading.elapsedRealtimeNanos
+            // A speed bump can register as a horizontal spike before its vertical rebound arrives.
+            if (elapsedNanos <= IMPACT_CONFIRMATION_WINDOW_NANOS && reading.verticalDominantBump) {
+                if (vertical != null && vertical > 0f) pending.sawUpwardBump = true
+                if (vertical != null && vertical < 0f) pending.sawDownwardBump = true
+            }
+            if (elapsedNanos < IMPACT_CONFIRMATION_WINDOW_NANOS) return null
+            pendingImpact = null
+            if (!pending.sawUpwardBump || !pending.sawDownwardBump) return pending.reading
+        }
+
+        if (reading.impactCandidate) {
+            val longitudinal = reading.longitudinalMetersPerSecondSquared
+            val lateral = reading.lateralMetersPerSecondSquared
+            // A near-vertical impact can be the third pulse of a bump already in progress.
+            val completesBump = vertical != null && longitudinal != null && lateral != null &&
+                abs(vertical) >= BUMP_MIN_VERTICAL_ACCELERATION &&
+                abs(vertical) >= magnitude(longitudinal, lateral, 0f) &&
+                previousSame != null && previousOpposite != null &&
+                previousSame < previousOpposite &&
+                reading.elapsedRealtimeNanos - previousSame <= IMPACT_LOOKBACK_NANOS
+            pendingImpact = PendingImpact(reading, completesBump, completesBump)
+        }
+        return null
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -318,6 +375,8 @@ class IncidentMotionDetector(
         // A short cooldown collapses one multi-axis impact into one event while still
         // allowing a second collision in the same drive to be captured independently.
         private const val INCIDENT_DEBOUNCE_MS = 10_000L
+        private const val IMPACT_LOOKBACK_NANOS = 100_000_000L
+        private const val IMPACT_CONFIRMATION_WINDOW_NANOS = 160_000_000L
         private const val ROTATION_READING_MAX_AGE_MS = 250L
         private const val GRAVITY_FILTER_ALPHA = 0.8f
         private const val MIN_GRAVITY_MAGNITUDE = 4f

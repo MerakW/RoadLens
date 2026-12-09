@@ -1,6 +1,5 @@
 package dev.roadlens.dashcam.storage
 
-import android.content.ContentUris
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -8,9 +7,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
-import android.provider.MediaStore
 import android.util.Log
 import androidx.camera.video.FileOutputOptions
 import dev.roadlens.dashcam.settings.AppSettings
@@ -61,11 +58,6 @@ class SegmentStore(context: Context) {
         val protectedCount: Int,
     )
 
-    data class ImportResult(
-        val importedCount: Int,
-        val failedCount: Int,
-    )
-
     data class EventClipResult(
         val recording: StoredRecording,
         val triggerOffsetMs: Long,
@@ -77,18 +69,9 @@ class SegmentStore(context: Context) {
         val unreadableCount: Int,
     )
 
-    private data class PublicRecording(
-        val uri: Uri,
-        val displayName: String,
-        val startedAtMs: Long,
-        val sizeBytes: Long,
-        val protected: Boolean,
-    )
-
     private enum class MediaTrackKind { VIDEO, AUDIO }
 
     private val appContext = context.applicationContext
-    private val resolver = appContext.contentResolver
     private val settings = AppSettings(appContext)
     private val metadataStore = RecordingMetadataStore()
     private val rootDirectory = File(
@@ -335,20 +318,34 @@ class SegmentStore(context: Context) {
         var lastInput: StoredRecording? = null
 
         val completed = runCatching {
-            val referenceFormats = inputs.asSequence()
-                .mapNotNull { recording -> readTrackFormats(recording.file) }
-                .firstOrNull { MediaTrackKind.VIDEO in it }
-                ?: return@runCatching false
+            val sources = inputs.mapNotNull { recording ->
+                val formats = readTrackFormats(recording.file) ?: return@mapNotNull null
+                if (MediaTrackKind.VIDEO in formats) recording to formats else null
+            }
+            if (sources.isEmpty()) return@runCatching false
+            val anchorIndex = sources.indexOfLast { (recording, _) ->
+                recording.startedAtMs <= triggerAtMs
+            }.coerceAtLeast(0)
+            val (anchor, anchorFormats) = sources[anchorIndex]
+            val videoFormat = anchorFormats.getValue(MediaTrackKind.VIDEO)
+            // A single MP4 video track cannot contain both AVC/SDR and HEVC/HLG samples.
+            val first = (anchorIndex downTo 0).takeWhile {
+                videoFormat.matchesVideoFormat(sources[it].second.getValue(MediaTrackKind.VIDEO))
+            }.last()
+            val last = (anchorIndex..sources.lastIndex).takeWhile {
+                videoFormat.matchesVideoFormat(sources[it].second.getValue(MediaTrackKind.VIDEO))
+            }.last()
+            val selected = sources.subList(first, last + 1)
+            val audioFormat = anchorFormats[MediaTrackKind.AUDIO]
+                ?: selected.firstNotNullOfOrNull { it.second[MediaTrackKind.AUDIO] }
             val outputTracks = linkedMapOf<MediaTrackKind, Int>()
             muxer = MediaMuxer(
                 destination.absolutePath,
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
             ).also { output ->
-                readRotation(inputs.first().file)?.let(output::setOrientationHint)
-                referenceFormats[MediaTrackKind.VIDEO]?.let {
-                    outputTracks[MediaTrackKind.VIDEO] = output.addTrack(it)
-                }
-                referenceFormats[MediaTrackKind.AUDIO]?.let {
+                readRotation(anchor.file)?.let(output::setOrientationHint)
+                outputTracks[MediaTrackKind.VIDEO] = output.addTrack(videoFormat)
+                audioFormat?.let {
                     outputTracks[MediaTrackKind.AUDIO] = output.addTrack(it)
                 }
                 output.start()
@@ -357,14 +354,18 @@ class SegmentStore(context: Context) {
             val lastTrackPtsUs = mutableMapOf<MediaTrackKind, Long>()
             var wroteVideo = false
 
-            for (recording in inputs) {
+            for ((recording, _) in selected) {
                 val extractor = MediaExtractor()
                 try {
                     extractor.setDataSource(recording.file.absolutePath)
                     val inputTracks = mutableMapOf<Int, MediaTrackKind>()
                     for (index in 0 until extractor.trackCount) {
-                        val kind = extractor.getTrackFormat(index).trackKind() ?: continue
+                        val format = extractor.getTrackFormat(index)
+                        val kind = format.trackKind() ?: continue
                         if (kind !in outputTracks || kind in inputTracks.values) continue
+                        if (kind == MediaTrackKind.AUDIO &&
+                            audioFormat?.matchesAudioFormat(format) != true
+                        ) continue
                         inputTracks[index] = kind
                         extractor.selectTrack(index)
                     }
@@ -469,124 +470,6 @@ class SegmentStore(context: Context) {
         )
     }
 
-    /**
-     * User-triggered copy/verify/delete migration from the former public
-     * MediaStore folders. A public row is deleted only after a complete private
-     * copy is verified. If deletion is not allowed, the private copy is removed
-     * to avoid silently creating duplicates.
-     */
-    fun importPublicRecordings(): ImportResult {
-        var imported = 0
-        var failed = 0
-
-        for (recording in queryPublicRecordings()) {
-            val directory = if (recording.protected) protectedDirectory else rootDirectory
-            val destination = uniqueDestination(directory, recording.displayName)
-            val copied = runCatching {
-                resolver.openInputStream(recording.uri)?.use { input ->
-                    destination.outputStream().use { output -> input.copyTo(output) }
-                } != null
-            }.getOrDefault(false)
-
-            val verified = copied && destination.length() > 0L &&
-                (recording.sizeBytes <= 0L || destination.length() == recording.sizeBytes)
-            if (!verified) {
-                destination.delete()
-                failed += 1
-                continue
-            }
-
-            destination.setLastModified(recording.startedAtMs)
-            val sourceDeleted = runCatching {
-                resolver.delete(recording.uri, null, null) > 0
-            }.getOrDefault(false)
-            if (sourceDeleted) {
-                imported += 1
-            } else {
-                destination.delete()
-                failed += 1
-            }
-        }
-
-        return ImportResult(imported, failed)
-    }
-
-    private fun queryPublicRecordings(): List<PublicRecording> {
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        }
-        val pathColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.MediaColumns.RELATIVE_PATH
-        } else {
-            MediaStore.Video.Media.DATA
-        }
-        val projection = arrayOf(
-            MediaStore.Video.Media._ID,
-            MediaStore.Video.Media.DISPLAY_NAME,
-            MediaStore.Video.Media.DATE_TAKEN,
-            MediaStore.Video.Media.SIZE,
-            pathColumn,
-        )
-        val (selection, arguments) = publicSelection()
-        val recordings = mutableListOf<PublicRecording>()
-
-        runCatching {
-            resolver.query(
-                collection,
-                projection,
-                selection,
-                arguments,
-                "${MediaStore.Video.Media.DATE_TAKEN} ASC",
-            )?.use { cursor ->
-                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-                val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-                val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_TAKEN)
-                val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
-                val publicPathColumn = cursor.getColumnIndexOrThrow(pathColumn)
-
-                while (cursor.moveToNext()) {
-                    val path = cursor.getString(publicPathColumn).orEmpty()
-                    recordings += PublicRecording(
-                        uri = ContentUris.withAppendedId(collection, cursor.getLong(idColumn)),
-                        displayName = cursor.getString(nameColumn).orEmpty(),
-                        startedAtMs = cursor.getLong(dateColumn),
-                        sizeBytes = cursor.getLong(sizeColumn),
-                        protected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            path == PUBLIC_PROTECTED_RELATIVE_PATH
-                        } else {
-                            path.contains("${File.separator}RoadLens${File.separator}Protected")
-                        },
-                    )
-                }
-            }
-        }
-        return recordings
-    }
-
-    private fun publicSelection(): Pair<String, Array<String>> {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            "(${MediaStore.MediaColumns.RELATIVE_PATH}=? OR " +
-                "${MediaStore.MediaColumns.RELATIVE_PATH}=?) AND " +
-                "${MediaStore.MediaColumns.MIME_TYPE}=? AND " +
-                "${MediaStore.MediaColumns.IS_PENDING}=0" to arrayOf(
-                PUBLIC_NORMAL_RELATIVE_PATH,
-                PUBLIC_PROTECTED_RELATIVE_PATH,
-                MIME_TYPE,
-            )
-        } else {
-            "${MediaStore.Video.Media.DATA} LIKE ? AND " +
-                "${MediaStore.MediaColumns.MIME_TYPE}=?" to arrayOf(
-                File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                    "RoadLens",
-                ).path + File.separator + "%",
-                MIME_TYPE,
-            )
-        }
-    }
-
     private fun recordingFiles(includeProtected: Boolean): List<File> {
         val normal = rootDirectory.listFiles()
             ?.filter { it.isRecordingFile() }
@@ -668,6 +551,26 @@ class SegmentStore(context: Context) {
     private fun MediaFormat.getIntegerOrNull(key: String): Int? =
         if (containsKey(key)) getInteger(key) else null
 
+    private fun MediaFormat.matchesVideoFormat(other: MediaFormat): Boolean =
+        matchesCodec(other) && listOf(
+            MediaFormat.KEY_WIDTH,
+            MediaFormat.KEY_HEIGHT,
+            MediaFormat.KEY_ROTATION,
+            MediaFormat.KEY_PROFILE,
+            MediaFormat.KEY_COLOR_STANDARD,
+            MediaFormat.KEY_COLOR_RANGE,
+            MediaFormat.KEY_COLOR_TRANSFER,
+        ).all { getIntegerOrNull(it) == other.getIntegerOrNull(it) }
+
+    private fun MediaFormat.matchesAudioFormat(other: MediaFormat): Boolean =
+        matchesCodec(other) &&
+            getIntegerOrNull(MediaFormat.KEY_SAMPLE_RATE) == other.getIntegerOrNull(MediaFormat.KEY_SAMPLE_RATE) &&
+            getIntegerOrNull(MediaFormat.KEY_CHANNEL_COUNT) == other.getIntegerOrNull(MediaFormat.KEY_CHANNEL_COUNT)
+
+    private fun MediaFormat.matchesCodec(other: MediaFormat): Boolean =
+        getString(MediaFormat.KEY_MIME) == other.getString(MediaFormat.KEY_MIME) &&
+            (0..2).all { getByteBuffer("csd-$it") == other.getByteBuffer("csd-$it") }
+
     private fun moveToProtected(source: File): File? {
         if (!source.exists() || source.parentFile == protectedDirectory) return source
 
@@ -725,9 +628,6 @@ class SegmentStore(context: Context) {
         private const val DIRECTORY_NAME = "RoadLens"
         private const val PROTECTED_DIRECTORY_NAME = "Protected"
         private const val NO_MEDIA_FILE_NAME = ".nomedia"
-        private const val MIME_TYPE = "video/mp4"
-        private const val PUBLIC_NORMAL_RELATIVE_PATH = "Movies/RoadLens/"
-        private const val PUBLIC_PROTECTED_RELATIVE_PATH = "Movies/RoadLens/Protected/"
         private val EVENT_FILE_FORMATTER =
             SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
     }

@@ -2,20 +2,21 @@ package dev.roadlens.dashcam.camera
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.hardware.camera2.CameraCharacteristics
+import android.os.Build
 import android.util.Log
+import android.util.Range
 import android.util.Size
-import androidx.camera.camera2.interop.Camera2CameraInfo
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
-import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.Quality
+import androidx.camera.video.Recorder
 import androidx.camera.video.VideoCapture
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -51,7 +52,12 @@ class DashCamRecorder(
     private val segmentDurationMs: Long = TimeUnit.MINUTES.toMillis(3),
     private val initialCameraRole: CameraRole = CameraRole.REAR_MAIN,
     initialExposureCompensationEv: Float = DEFAULT_EXPOSURE_COMPENSATION_EV,
-    initialAudioEnabled: Boolean = false,
+    private val initialAudioEnabled: Boolean = false,
+    private val videoStabilizationRequested: Boolean = false,
+    private val videoHdrRequested: Boolean = false,
+    private val targetVideoWidth: Int = 1920,
+    private val targetVideoHeight: Int = 1080,
+    private val requestedBitrateBps: Int = 0,
 ) : AutoCloseable {
 
     enum class CameraRole {
@@ -92,22 +98,24 @@ class DashCamRecorder(
         telemetryText = telemetryText,
         motionReading = motionReading,
         onError = { throwable ->
-            listener.onError(context.getString(R.string.timestamp_overlay_failed), throwable)
-        }
+            mainExecutor.execute {
+                if (!closed) listener.onError(context.getString(R.string.timestamp_overlay_failed), throwable)
+            }
+        },
+        onHdrError = { throwable ->
+            mainExecutor.execute {
+                if (!closed && videoHdrConfigured) {
+                    hdrFailure = (throwable as? HdrPipelineFailure)?.result ?: HdrRecordingResult.OVERLAY_FAILED
+                    listener.onError(context.getString(R.string.timestamp_overlay_failed), throwable)
+                }
+            }
+        },
     )
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var preview: Preview? = null
-    private var videoCapture: VideoCapture<GaplessVideoOutput>? = null
     private var videoOutput: GaplessVideoOutput? = null
-    private var useCaseGroup: UseCaseGroup? = null
-    private data class CameraOption(
-        val role: CameraRole,
-        val selector: CameraSelector,
-        val initialZoomRatio: Float,
-    )
-
-    private var cameraOptions: Map<CameraRole, CameraOption> = emptyMap()
+    private var cameraOptions: Map<CameraRole, List<CameraLensDiscovery.Option>> = emptyMap()
     private var selectedCameraRole = CameraRole.REAR_MAIN
     private var boundCamera: Camera? = null
     private var requestedExposureCompensationEv = initialExposureCompensationEv
@@ -117,17 +125,46 @@ class DashCamRecorder(
     private var cameraBound = false
     private var recordingSurfaceReady = false
     private var sessionRequested = false
+    private var closed = false
+
+    var videoStabilizationConfigured = false
+        private set
+    var videoHdrConfigured = false
+        private set
+    internal var hdrFailure: HdrRecordingResult? = null
+        private set
+
+    private data class CaptureMode(val hdr: Boolean, val stabilize: Boolean)
+
+    val requestedVideoWidth: Int
+        get() = targetVideoWidth
+
+    val requestedVideoHeight: Int
+        get() = targetVideoHeight
+
+    val negotiatedVideoWidth: Int
+        get() = videoOutput?.negotiatedWidth ?: 0
+
+    val negotiatedVideoHeight: Int
+        get() = videoOutput?.negotiatedHeight ?: 0
+
+    val activeVideoBitrateBps: Int
+        get() = videoOutput?.activeBitrateBps ?: 0
+
+    val isUhdRequested: Boolean
+        get() = targetVideoWidth >= 3840
 
     @SuppressLint("RestrictedApi")
     fun initialize() {
         val future = ProcessCameraProvider.getInstance(context)
 
         future.addListener({
+            if (closed) return@addListener
             try {
                 val provider = future.get()
                 cameraProvider = provider
 
-                val preview = Preview.Builder().build().also {
+                Preview.Builder().build().also {
                     this.preview = it
                     attachedPreviewView?.let { previewView ->
                         it.setSurfaceProvider(previewView.surfaceProvider)
@@ -139,6 +176,9 @@ class DashCamRecorder(
                     callbackExecutor = mainExecutor,
                     chunkDurationMs = segmentDurationMs,
                     audioEnabled = audioEnabled,
+                    targetVideoWidth = targetVideoWidth,
+                    targetVideoHeight = targetVideoHeight,
+                    requestedBitrateBps = requestedBitrateBps,
                     listener = object : GaplessVideoOutput.Listener {
                         override fun onSurfaceReady() {
                             recordingSurfaceReady = true
@@ -175,37 +215,17 @@ class DashCamRecorder(
 
                         override fun onError(message: String, throwable: Throwable) {
                             sessionRequested = false
+                            if (videoHdrConfigured) {
+                                hdrFailure = (throwable as? HdrPipelineFailure)?.result
+                                    ?: HdrRecordingResult.ENCODER_FAILED
+                            }
                             Log.e(TAG, message, throwable)
                             listener.onError(context.getString(R.string.video_pipeline_failed), throwable)
                         }
                     },
                 )
                 videoOutput = output
-                val capture = VideoCapture.Builder(output)
-                    .setResolutionSelector(
-                        ResolutionSelector.Builder()
-                            .setAspectRatioStrategy(
-                                AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
-                            )
-                            .setResolutionStrategy(
-                                ResolutionStrategy(
-                                    Size(1920, 1080),
-                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
-                                ),
-                            )
-                            .build(),
-                    )
-                    .build()
-                videoCapture = capture
-
-                val group = UseCaseGroup.Builder()
-                    .addUseCase(preview)
-                    .addUseCase(capture)
-                    .addEffect(timestampOverlay.effect)
-                    .build()
-                useCaseGroup = group
-
-                cameraOptions = discoverCameraOptions(provider)
+                cameraOptions = CameraLensDiscovery.options(provider)
                 val initialSelection = when {
                     initialCameraRole in cameraOptions -> initialCameraRole
                     CameraRole.REAR_MAIN in cameraOptions -> CameraRole.REAR_MAIN
@@ -214,7 +234,16 @@ class DashCamRecorder(
                     else -> throw IllegalStateException("No usable camera is available")
                 }
 
-                bindCamera(provider, group, initialSelection)
+                try {
+                    bindCamera(provider, initialSelection)
+                } catch (preferredError: Exception) {
+                    if (initialSelection == CameraRole.REAR_MAIN ||
+                        CameraRole.REAR_MAIN !in cameraOptions
+                    ) throw preferredError
+                    Log.w(TAG, "Saved lens unavailable; restoring rear main", preferredError)
+                    cameraOptions = cameraOptions - initialSelection
+                    bindCamera(provider, CameraRole.REAR_MAIN)
+                }
             } catch (t: Throwable) {
                 listener.onError(context.getString(R.string.camera_initialize_failed), t)
             }
@@ -279,17 +308,17 @@ class DashCamRecorder(
         if (cameraRole == selectedCameraRole && cameraReady) return true
 
         val provider = cameraProvider ?: return false
-        val group = useCaseGroup ?: return false
         val previousCameraRole = selectedCameraRole
         cameraReady = false
 
         return try {
-            bindCamera(provider, group, cameraRole)
+            bindCamera(provider, cameraRole)
             true
         } catch (switchError: Throwable) {
             Log.w(TAG, "Unable to switch camera", switchError)
+            if (cameraRole != previousCameraRole) cameraOptions = cameraOptions - cameraRole
             runCatching {
-                bindCamera(provider, group, previousCameraRole)
+                bindCamera(provider, previousCameraRole)
             }.onFailure { recoveryError ->
                 listener.onError(context.getString(R.string.camera_restore_failed), recoveryError)
             }
@@ -297,138 +326,120 @@ class DashCamRecorder(
         }
     }
 
-    @androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
-    private fun discoverCameraOptions(
-        provider: ProcessCameraProvider,
-    ): Map<CameraRole, CameraOption> {
-        val options = linkedMapOf<CameraRole, CameraOption>()
-        val cameraInfos = provider.availableCameraInfos
-        val backInfo = CameraSelector.DEFAULT_BACK_CAMERA
-            .filter(cameraInfos)
-            .firstOrNull()
-
-        if (backInfo != null) {
-            val backSelector = backInfo.cameraSelector
-            options[CameraRole.REAR_MAIN] = CameraOption(
-                role = CameraRole.REAR_MAIN,
-                selector = backSelector,
-                initialZoomRatio = 1f,
-            )
-
-            val minimumZoom = backInfo.zoomState.value?.minZoomRatio ?: 1f
-            val ultraWideOption = if (minimumZoom < ULTRA_WIDE_ZOOM_THRESHOLD) {
-                // Preferred path: logical multi-camera devices expose the
-                // ultra-wide lens as a sub-1x zoom ratio. The camera HAL then
-                // performs the physical-lens transition itself.
-                CameraOption(
-                    role = CameraRole.REAR_ULTRA_WIDE,
-                    selector = backSelector,
-                    initialZoomRatio = minimumZoom,
-                )
-            } else {
-                discoverPhysicalUltraWide(provider, backInfo)
-            }
-            if (ultraWideOption != null) {
-                options[CameraRole.REAR_ULTRA_WIDE] = ultraWideOption
-            }
-        }
-
-        CameraSelector.DEFAULT_FRONT_CAMERA
-            .filter(cameraInfos)
-            .firstOrNull()
-            ?.let { frontInfo ->
-                options[CameraRole.FRONT] = CameraOption(
-                    role = CameraRole.FRONT,
-                    selector = frontInfo.cameraSelector,
-                    initialZoomRatio = 1f,
-                )
-            }
-
-        Log.i(TAG, "Detected camera roles: ${options.keys.joinToString()}")
-        return options
-    }
-
-    @androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
-    private fun discoverPhysicalUltraWide(
-        provider: ProcessCameraProvider,
-        logicalBackInfo: CameraInfo,
-    ): CameraOption? {
-        if (!logicalBackInfo.isLogicalMultiCameraSupported) return null
-
-        val mainFieldOfViewScore = fieldOfViewScore(logicalBackInfo)
-        val candidate = logicalBackInfo.physicalCameraInfos
-            .mapNotNull { cameraInfo ->
-                val intrinsicZoom = cameraInfo.intrinsicZoomRatio
-                val fieldOfViewScore = fieldOfViewScore(cameraInfo)
-                val isWiderByIntrinsicZoom = intrinsicZoom > 0f &&
-                    intrinsicZoom < ULTRA_WIDE_ZOOM_THRESHOLD
-                val isWiderByCharacteristics = fieldOfViewScore != null &&
-                    mainFieldOfViewScore != null &&
-                    fieldOfViewScore > mainFieldOfViewScore * MINIMUM_FOV_GAIN
-                if (isWiderByIntrinsicZoom || isWiderByCharacteristics) {
-                    Triple(cameraInfo, intrinsicZoom, fieldOfViewScore ?: 0f)
-                } else {
-                    null
-                }
-            }
-            .maxWithOrNull(
-                compareBy<Triple<CameraInfo, Float, Float>> { it.third }
-                    .thenByDescending { -it.second },
-            )
-            ?.first
-            ?: return null
-
-        val physicalCameraId = runCatching {
-            Camera2CameraInfo.from(candidate).cameraId
-        }.getOrNull() ?: return null
-        val physicalSelector = CameraSelector.Builder()
-            .requireLensFacing(CameraSelector.LENS_FACING_BACK)
-            .setPhysicalCameraId(physicalCameraId)
-            .build()
-        if (runCatching { provider.hasCamera(physicalSelector) }.getOrDefault(false).not()) {
-            return null
-        }
-
-        return CameraOption(
-            role = CameraRole.REAR_ULTRA_WIDE,
-            selector = physicalSelector,
-            initialZoomRatio = 1f,
-        )
-    }
-
-    @androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
-    private fun fieldOfViewScore(cameraInfo: CameraInfo): Float? = runCatching {
-        val camera2Info = Camera2CameraInfo.from(cameraInfo)
-        val sensorSize = camera2Info.getCameraCharacteristic(
-            CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE,
-        ) ?: return null
-        val focalLength = camera2Info.getCameraCharacteristic(
-            CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS,
-        )?.minOrNull() ?: return null
-        if (focalLength <= 0f) return null
-        sensorSize.width / focalLength
-    }.getOrNull()
-
     private fun bindCamera(
         provider: ProcessCameraProvider,
-        group: UseCaseGroup,
         cameraRole: CameraRole,
     ) {
-        val option = cameraOptions[cameraRole]
+        val options = cameraOptions[cameraRole]
             ?: throw IllegalArgumentException("Camera role is unavailable: $cameraRole")
         cameraReady = false
         cameraBound = false
-        recordingSurfaceReady = false
-        videoOutput?.resetSurfaceRequest()
-        provider.unbindAll()
-        boundCamera = provider.bindToLifecycle(lifecycleOwner, option.selector, group)
-        selectedCameraRole = cameraRole
-        cameraBound = true
-        boundCamera?.let { camera ->
-            applyZoomRatio(camera, option.initialZoomRatio)
-            applyExposureCompensation(camera)
+        videoStabilizationConfigured = false
+        videoHdrConfigured = false
+        hdrFailure = null
+        var lastFailure: Exception? = null
+        for (option in options) {
+            val cameraInfo = if (videoStabilizationRequested || videoHdrRequested) {
+                runCatching { provider.getCameraInfo(option.selector) }.getOrNull()
+            } else null
+            val supportsStabilization = videoStabilizationRequested && cameraInfo != null &&
+                runCatching {
+                    Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported
+                }.getOrDefault(false)
+            var optionHdrFailure = if (videoHdrRequested) checkHdrAvailability(cameraInfo) else null
+            val supportsHdr = videoHdrRequested && optionHdrFailure == null
+            val modes = buildList {
+                if (supportsHdr) {
+                    if (supportsStabilization) add(CaptureMode(hdr = true, stabilize = true))
+                    add(CaptureMode(hdr = true, stabilize = false))
+                }
+                if (supportsStabilization) add(CaptureMode(hdr = false, stabilize = true))
+                add(CaptureMode(hdr = false, stabilize = false))
+            }
+            for (mode in modes) {
+                val camera = try {
+                    bindCameraOption(provider, option, mode)
+                } catch (failure: Exception) {
+                    lastFailure = failure
+                    if (mode.hdr) optionHdrFailure = HdrRecordingResult.SESSION_REJECTED
+                    Log.w(TAG, "Camera path rejected for $cameraRole with HDR=${mode.hdr}, stabilization=${mode.stabilize}", failure)
+                    continue
+                }
+                boundCamera = camera
+                selectedCameraRole = cameraRole
+                videoHdrConfigured = mode.hdr
+                hdrFailure = if (mode.hdr) null else optionHdrFailure
+                videoStabilizationConfigured = mode.stabilize
+                cameraBound = true
+                applyZoomRatio(camera, option.initialZoomRatio)
+                applyExposureCompensation(camera)
+                maybeReportCameraReady()
+                return
+            }
         }
-        maybeReportCameraReady()
+        throw IllegalStateException("No compatible camera path for $cameraRole", lastFailure)
+    }
+
+    private fun checkHdrAvailability(cameraInfo: CameraInfo?): HdrRecordingResult? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return HdrRecordingResult.ANDROID_UNSUPPORTED
+        }
+        if (cameraInfo == null) return HdrRecordingResult.CAMERA_QUERY_FAILED
+        return runCatching {
+            val hlg = DynamicRange.HLG_10_BIT
+            if (hlg !in cameraInfo.querySupportedDynamicRanges(setOf(hlg))) {
+                return@runCatching HdrRecordingResult.CAMERA_PROFILE_MISSING
+            }
+            val capabilities = Recorder.getVideoCapabilities(cameraInfo)
+            val quality = if (isUhdRequested) Quality.UHD else Quality.FHD
+            if (hlg !in capabilities.supportedDynamicRanges ||
+                quality !in capabilities.getSupportedQualities(hlg)
+            ) HdrRecordingResult.QUALITY_MISSING else null
+        }.getOrElse { HdrRecordingResult.CAMERA_QUERY_FAILED }
+    }
+
+    @SuppressLint("RestrictedApi")
+    private fun bindCameraOption(
+        provider: ProcessCameraProvider,
+        option: CameraLensDiscovery.Option,
+        mode: CaptureMode,
+    ): Camera {
+        val output = checkNotNull(videoOutput)
+        val preview = checkNotNull(preview)
+        recordingSurfaceReady = false
+        output.resetSurfaceRequest()
+        provider.unbindAll()
+        boundCamera = null
+
+        val dynamicRange = if (mode.hdr) DynamicRange.HLG_10_BIT else DynamicRange.SDR
+        output.setDynamicRange(dynamicRange)
+        val resolutionFallback = when {
+            mode.hdr -> ResolutionStrategy.FALLBACK_RULE_NONE
+            mode.stabilize -> ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER
+            else -> ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+        }
+        val capture = VideoCapture.Builder(output)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(targetVideoWidth, targetVideoHeight),
+                            resolutionFallback,
+                        ),
+                    )
+                    .build(),
+            )
+            .setDynamicRange(dynamicRange)
+            .setVideoStabilizationEnabled(mode.stabilize)
+            .apply { if (mode.hdr || mode.stabilize) setTargetFrameRate(Range(30, 30)) }
+            .build()
+        val group = UseCaseGroup.Builder()
+            .addUseCase(preview)
+            .addUseCase(capture)
+            .addEffect(if (mode.hdr) timestampOverlay.hdrEffect else timestampOverlay.effect)
+            .build()
+        return provider.bindToLifecycle(lifecycleOwner, option.selector, group)
     }
 
     private fun maybeReportCameraReady() {
@@ -441,6 +452,7 @@ class DashCamRecorder(
     }
 
     override fun close() {
+        closed = true
         sessionRequested = false
         cameraReady = false
         cameraBound = false
@@ -449,7 +461,6 @@ class DashCamRecorder(
         videoOutput = null
         preview?.setSurfaceProvider(null)
         preview = null
-        useCaseGroup = null
         attachedPreviewView = null
         cameraProvider?.unbindAll()
         boundCamera = null
@@ -495,7 +506,5 @@ class DashCamRecorder(
         private const val TAG = "DashCamRecorder"
         private const val VIDEO_ASPECT_RATIO = 16f / 9f
         private const val DEFAULT_EXPOSURE_COMPENSATION_EV = -0.7f
-        private const val ULTRA_WIDE_ZOOM_THRESHOLD = 0.95f
-        private const val MINIMUM_FOV_GAIN = 1.15f
     }
 }

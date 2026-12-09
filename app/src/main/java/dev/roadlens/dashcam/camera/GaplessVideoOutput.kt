@@ -3,12 +3,15 @@ package dev.roadlens.dashcam.camera
 import android.annotation.SuppressLint
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Bundle
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.SurfaceRequest
 import androidx.camera.core.impl.ConstantObservable
 import androidx.camera.core.impl.MutableStateObservable
@@ -40,6 +43,9 @@ class GaplessVideoOutput(
     private val listener: Listener,
     private val chunkDurationMs: Long = TimeUnit.MINUTES.toMillis(3),
     audioEnabled: Boolean = false,
+    private val targetVideoWidth: Int = 1920,
+    private val targetVideoHeight: Int = 1080,
+    private val requestedBitrateBps: Int = 0,
 ) : VideoOutput, AutoCloseable {
 
     interface Listener {
@@ -59,18 +65,29 @@ class GaplessVideoOutput(
         val flags: Int,
     )
 
+    private val preferredQuality: Quality =
+        if (targetVideoWidth >= UHD_MIN_WIDTH && targetVideoHeight >= UHD_MIN_HEIGHT) {
+            Quality.UHD
+        } else {
+            Quality.FHD
+        }
     private val sourceRequired = MutableStateObservable.withInitialState(false)
-    private val mediaSpec = ConstantObservable.withValue(
+    @Volatile
+    private var dynamicRange = DynamicRange.SDR
+    private val sdrMediaSpec = createMediaSpec(MediaFormat.MIMETYPE_VIDEO_AVC)
+    private val hdrMediaSpec by lazy { createMediaSpec(MediaFormat.MIMETYPE_VIDEO_HEVC) }
+
+    private fun createMediaSpec(mimeType: String): Observable<MediaSpec> = ConstantObservable.withValue(
         MediaSpec.builder()
             .configureVideo { builder ->
                 builder.setQualitySelector(
                     QualitySelector.fromOrderedList(
-                        listOf(Quality.FHD, Quality.HD, Quality.SD),
+                        qualityPreference(preferredQuality),
                         FallbackStrategy.lowerQualityOrHigherThan(Quality.SD),
                     ),
                 )
                 builder.setEncodeFrameRate(TARGET_FRAME_RATE)
-                builder.setMimeType(MIME_TYPE)
+                builder.setMimeType(mimeType)
             }
             .build(),
     )
@@ -79,6 +96,19 @@ class GaplessVideoOutput(
     }
     private val outputLock = Any()
     private val closed = AtomicBoolean(false)
+
+    /** Resolution CameraX actually offered. May be lower than the requested target. */
+    @Volatile
+    var negotiatedWidth: Int = 0
+        private set
+
+    @Volatile
+    var negotiatedHeight: Int = 0
+        private set
+
+    @Volatile
+    var activeBitrateBps: Int = 0
+        private set
 
     @Volatile
     private var sessionRequested = false
@@ -136,7 +166,13 @@ class GaplessVideoOutput(
     private var configuredBitrate = 0
     private var requestedBitrateScale = 1f
 
-    override fun getMediaSpec(): Observable<MediaSpec> = mediaSpec
+    override fun getMediaSpec(): Observable<MediaSpec> =
+        if (dynamicRange == DynamicRange.HLG_10_BIT) hdrMediaSpec else sdrMediaSpec
+
+    fun setDynamicRange(range: DynamicRange) {
+        check(!sessionRequested)
+        dynamicRange = range
+    }
 
     override fun isSourceStreamRequired(): Observable<Boolean> = sourceRequired
 
@@ -146,6 +182,9 @@ class GaplessVideoOutput(
             return
         }
 
+        negotiatedWidth = request.resolution.width
+        negotiatedHeight = request.resolution.height
+
         request.setTransformationInfoListener(callbackExecutor) { info ->
             rotationDegrees = info.rotationDegrees
         }
@@ -153,7 +192,11 @@ class GaplessVideoOutput(
         if (!sessionRequested) {
             deferredSurfaceRequest?.willNotProvideSurface()
             deferredSurfaceRequest = request
-            Log.i(TAG, "Video surface request deferred until recording starts")
+            Log.i(
+                TAG,
+                "Video surface request deferred until recording starts: " +
+                    "${negotiatedWidth}x$negotiatedHeight",
+            )
             dispatch { listener.onSurfaceReady() }
             return
         }
@@ -168,20 +211,27 @@ class GaplessVideoOutput(
         }
         deferredSurfaceRequest = null
         try {
+            val hdr = dynamicRange == DynamicRange.HLG_10_BIT
+            if (hdr && request.dynamicRange != dynamicRange) {
+                throw HdrPipelineFailure(HdrRecordingResult.STREAM_NOT_HLG, "Camera stream is not HLG")
+            }
+            check(request.dynamicRange == dynamicRange) { "Unexpected video dynamic range: ${request.dynamicRange}" }
             val width = request.resolution.width
             val height = request.resolution.height
             val frameRate = request.expectedFrameRate.upper
                 .takeIf { it in 1..TARGET_FRAME_RATE }
                 ?: TARGET_FRAME_RATE
             configuredBitrate = bitrateFor(width, height)
-            val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height).apply {
+            activeBitrateBps = (configuredBitrate * requestedBitrateScale).toInt()
+            val mimeType = if (hdr) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+            val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
                 setInteger(
                     MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
                 )
                 setInteger(
                     MediaFormat.KEY_BIT_RATE,
-                    (configuredBitrate * requestedBitrateScale).toInt(),
+                    activeBitrateBps,
                 )
                 setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_SECONDS)
@@ -189,11 +239,23 @@ class GaplessVideoOutput(
                     MediaFormat.KEY_BITRATE_MODE,
                     MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
                 )
+                if (hdr) {
+                    check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                    setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
+                    setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
+                    setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                    setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_HLG)
+                    setFeatureEnabled(MediaCodecInfo.CodecCapabilities.FEATURE_HdrEditing, true)
+                }
             }
-            val newCodec = MediaCodec.createEncoderByType(MIME_TYPE)
+            val newCodec = if (hdr) {
+                val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format)
+                    ?: error("No HEVC Main10 encoder accepts HLG surface input")
+                MediaCodec.createByCodecName(name)
+            } else MediaCodec.createEncoderByType(mimeType)
+            codec = newCodec
             newCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val surface = newCodec.createInputSurface()
-            codec = newCodec
             inputSurface = surface
             videoOutputFormat = null
             encoderRunning = true
@@ -210,6 +272,12 @@ class GaplessVideoOutput(
         } catch (error: Throwable) {
             encoderRunning = false
             request.willNotProvideSurface()
+            runCatching { codec?.release() }
+            codec = null
+            inputSurface?.release()
+            inputSurface = null
+            audioEncoder?.close()
+            audioEncoder = null
             dispatchError("Unable to start the continuous video encoder", error)
             finishStoppedState()
         }
@@ -327,7 +395,23 @@ class GaplessVideoOutput(
                 when (val outputIndex = activeCodec.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)) {
                     MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> synchronized(outputLock) {
-                        videoOutputFormat = activeCodec.outputFormat
+                        val format = activeCodec.outputFormat
+                        if (dynamicRange == DynamicRange.HLG_10_BIT) {
+                            val reportsHlg =
+                                format.containsKey(MediaFormat.KEY_COLOR_TRANSFER) &&
+                                    format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) ==
+                                    MediaFormat.COLOR_TRANSFER_HLG &&
+                                    format.containsKey(MediaFormat.KEY_COLOR_STANDARD) &&
+                                    format.getInteger(MediaFormat.KEY_COLOR_STANDARD) ==
+                                    MediaFormat.COLOR_STANDARD_BT2020
+                            if (!reportsHlg) {
+                                throw HdrPipelineFailure(
+                                    HdrRecordingResult.ENCODER_COLOR_MISSING,
+                                    "Encoder did not report HLG and BT.2020",
+                                )
+                            }
+                        }
+                        videoOutputFormat = format
                         maybeStartMuxer()
                     }
                     else -> if (outputIndex >= 0) {
@@ -756,10 +840,22 @@ class GaplessVideoOutput(
         dispatch { listener.onError(message, error) }
     }
 
-    private fun bitrateFor(width: Int, height: Int): Int = when {
-        width * height >= 1920 * 1080 -> 8_000_000
-        width * height >= 1280 * 720 -> 5_000_000
-        else -> 3_000_000
+    private fun bitrateFor(width: Int, height: Int): Int {
+        if (requestedBitrateBps > 0) return requestedBitrateBps
+        val pixels = width.toLong() * height
+        return when {
+            pixels >= UHD_MIN_WIDTH.toLong() * UHD_MIN_HEIGHT -> UHD_BITRATE
+            pixels >= 2560L * 1440L -> QHD_BITRATE
+            pixels >= 1920L * 1080L -> FHD_BITRATE
+            pixels >= 1280L * 720L -> HD_BITRATE
+            else -> SD_BITRATE
+        }
+    }
+
+    private fun qualityPreference(preferred: Quality): List<Quality> = if (preferred == Quality.UHD) {
+        listOf(Quality.UHD, Quality.FHD, Quality.HD, Quality.SD)
+    } else {
+        listOf(Quality.FHD, Quality.HD, Quality.SD)
     }
 
     override fun close() {
@@ -782,7 +878,6 @@ class GaplessVideoOutput(
 
     companion object {
         private const val TAG = "GaplessVideoOutput"
-        private const val MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_AVC
         private const val TARGET_FRAME_RATE = 30
         private const val I_FRAME_INTERVAL_SECONDS = 1
         private const val STATUS_INTERVAL_MS = 500L
@@ -790,5 +885,13 @@ class GaplessVideoOutput(
         private const val MIN_BITRATE_SCALE = 0.5f
         private const val MAX_PENDING_AUDIO_SAMPLES = 500
         private const val MAX_ROTATION_AUDIO_WAIT_MS = 750L
+
+        private const val UHD_MIN_WIDTH = 3840
+        private const val UHD_MIN_HEIGHT = 2160
+        private const val UHD_BITRATE = 40_000_000
+        private const val QHD_BITRATE = 20_000_000
+        private const val FHD_BITRATE = 8_000_000
+        private const val HD_BITRATE = 5_000_000
+        private const val SD_BITRATE = 3_000_000
     }
 }

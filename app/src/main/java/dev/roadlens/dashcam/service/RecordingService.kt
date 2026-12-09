@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.camera.view.PreviewView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -25,6 +26,7 @@ import androidx.lifecycle.LifecycleRegistry
 import dev.roadlens.dashcam.MainActivity
 import dev.roadlens.dashcam.R
 import dev.roadlens.dashcam.camera.DashCamRecorder
+import dev.roadlens.dashcam.camera.HdrRecordingResult
 import dev.roadlens.dashcam.device.DeviceHealthMonitor
 import dev.roadlens.dashcam.location.LocationTelemetry
 import dev.roadlens.dashcam.motion.IncidentMotionDetector
@@ -69,7 +71,6 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         val thermalStatus: Int = DeviceHealthMonitor.THERMAL_STATUS_NONE,
         val audioActive: Boolean = false,
         val carModeArmed: Boolean = false,
-        val carPowerConnected: Boolean = false,
         val noticeId: Long = 0L,
         val noticeMessage: String? = null,
     )
@@ -120,6 +121,7 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
     private lateinit var incidentMotionDetector: IncidentMotionDetector
     private lateinit var sensorTelemetryRecorder: SensorTelemetryRecorder
     private lateinit var deviceHealthMonitor: DeviceHealthMonitor
+    private var prepared = false
     private var recorder: DashCamRecorder? = null
     private var client: Client? = null
     private var attachedPreview: PreviewView? = null
@@ -134,11 +136,21 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
     private var lastStorageCheckAtMs = 0L
     private var safetyStopReason: String? = null
     private var recorderGeneration = 0L
+    private var recorderStabilizationPreference = false
+    private var recorderHdrPreference = false
+    private var recorderVideoWidth = 1920
+    private var recorderVideoHeight = 1080
+    private var recorderBitrateBps = 0
+    private var uhdUnavailable = false
+    private var lastVideoFallbackNoticeGeneration = -1L
     private var startAttemptToken = 0L
     private var startRecoveryAttempts = 0
     private var restartAfterCameraReady = false
-    private var carModeArmed = false
-    private var carPowerConnected = false
+    private var carTrigger: AppSettings.CarTrigger? = null
+    private val carModeArmed: Boolean get() = carTrigger != null
+    private var carSignals: CarModeSignals? = null
+    private var externalPowerConnected = false
+    private var carSignalConnected = false
     private var carModeOwnsRecording = false
     private var sensorDebugSessionEnabled = false
     private var motionOverlaySessionEnabled = false
@@ -152,11 +164,12 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         updateNotification()
     }
 
-    private val carPowerStopRunnable = Runnable {
-        if (!carModeArmed || carPowerConnected || !carModeOwnsRecording) {
+    private val carSignalStopRunnable = Runnable {
+        if (!carModeArmed || carSignalConnected || !carModeOwnsRecording) {
             return@Runnable
         }
         carModeOwnsRecording = false
+        restartAfterCameraReady = false
         stopRecordingInternal()
     }
 
@@ -181,13 +194,20 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
             onSample = ::onMotionSample,
         )
         deviceHealthMonitor = DeviceHealthMonitor(this, this)
-        createNotificationChannel()
-        promoteToForeground()
-        deviceHealthMonitor.start()
-        recoverInterruptedRecordings()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_PREPARE) prepare()
+        if (!prepared) {
+            if (intent?.action == ACTION_DISARM_CAR_MODE || intent?.action == ACTION_STOP) {
+                appSettings.carRearmPending = false
+                CarModeRecovery.cancel(this)
+            } else {
+                CarModeRecovery.notifyIfPending(this)
+            }
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> stopRecording()
             ACTION_SAVE_RECENT -> saveRecent(appSettings.manualSaveMinutes)
@@ -197,6 +217,20 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
 
         return if (recorder?.isSessionRequested() == true || carModeArmed) START_STICKY
         else START_NOT_STICKY
+    }
+
+    private fun prepare() {
+        if (prepared) return
+        createNotificationChannel()
+        promoteToForeground()
+        prepared = true
+        deviceHealthMonitor.start()
+        recoverInterruptedRecordings()
+        if (appSettings.carRearmPending) {
+            appSettings.carRearmPending = false
+            CarModeRecovery.cancel(this)
+            publishNotice(getString(R.string.car_rearm_notice))
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -220,6 +254,7 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
     }
 
     fun attachClient(previewView: PreviewView, client: Client) {
+        prepare()
         this.client = client
         attachedPreview = previewView
 
@@ -233,8 +268,26 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         client.onRecordingServiceSnapshot(snapshot)
     }
 
-    private fun createRecorder(previewView: PreviewView? = null): DashCamRecorder {
+    private fun createRecorder(
+        previewView: PreviewView? = null,
+        allowVideoStabilization: Boolean = true,
+        allowUhd: Boolean = true,
+        allowHdr: Boolean = true,
+    ) {
         val generation = ++recorderGeneration
+        recorderStabilizationPreference = appSettings.videoStabilizationEnabled
+        val requestStabilization = allowVideoStabilization && recorderStabilizationPreference
+        recorderHdrPreference = appSettings.videoHdrEnabled
+        val requestHdr = allowHdr && recorderHdrPreference
+        val requestedResolution = if (allowUhd && !uhdUnavailable) {
+            appSettings.videoResolution
+        } else {
+            AppSettings.VideoResolution.FHD
+        }
+        recorderVideoWidth = requestedResolution.width
+        recorderVideoHeight = requestedResolution.height
+        recorderBitrateBps = appSettings.videoBitrateBps
+        val requestUhd = requestedResolution == AppSettings.VideoResolution.UHD
         val generationListener = object : DashCamRecorder.Listener {
             private fun active(): Boolean = generation == recorderGeneration
 
@@ -276,10 +329,37 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
             }
 
             override fun onError(message: String, throwable: Throwable?) {
-                if (active()) this@RecordingService.onError(message, throwable)
+                if (!active()) return
+                val stabilizationConfigured = recorder?.videoStabilizationConfigured == true
+                val hdrConfigured = recorder?.videoHdrConfigured == true
+                val uhdRequested = recorder?.isUhdRequested == true
+                if (hdrConfigured && snapshot.state != State.STOPPING) {
+                    recorder?.hdrFailure?.let { appSettings.lastHdrResult = it }
+                }
+                when {
+                    hdrConfigured && snapshot.state == State.STOPPING &&
+                        message == getString(R.string.timestamp_overlay_failed) -> Unit
+                    (stabilizationConfigured || hdrConfigured || uhdRequested) &&
+                        snapshot.state == State.STARTING -> recoverTimedOutStart()
+                    hdrConfigured &&
+                        (snapshot.state == State.INITIALIZING || snapshot.state == State.READY) ->
+                        retryCameraWithoutHdr()
+                    hdrConfigured && snapshot.state == State.RECORDING &&
+                        recorder?.isSessionRequested() == true -> {
+                        stopRecording()
+                        publishNotice(message)
+                    }
+                    stabilizationConfigured &&
+                        (snapshot.state == State.INITIALIZING || snapshot.state == State.READY) ->
+                        retryCameraWithoutStabilization()
+                    uhdRequested &&
+                        (snapshot.state == State.INITIALIZING || snapshot.state == State.READY) ->
+                        retryCameraWithoutUhd()
+                    else -> this@RecordingService.onError(message, throwable)
+                }
             }
         }
-        return DashCamRecorder(
+        DashCamRecorder(
             context = this,
             lifecycleOwner = this,
             segmentStore = segmentStore,
@@ -289,11 +369,57 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
             initialCameraRole = appSettings.cameraMode.toCameraRole(),
             initialExposureCompensationEv = appSettings.exposureMode.compensationEv,
             initialAudioEnabled = appSettings.audioRecordingEnabled && hasAudioPermission(),
+            videoStabilizationRequested = requestStabilization,
+            videoHdrRequested = requestHdr,
+            targetVideoWidth = requestedResolution.width,
+            targetVideoHeight = requestedResolution.height,
+            requestedBitrateBps = recorderBitrateBps,
         ).also {
             recorder = it
             previewView?.let(it::attachPreview)
             it.initialize()
         }
+        if (requestStabilization || requestUhd || requestHdr) {
+            mainHandler.postDelayed({
+                if (generation != recorderGeneration || snapshot.state != State.INITIALIZING) {
+                    return@postDelayed
+                }
+                when {
+                    recorder?.videoHdrConfigured == true -> {
+                        appSettings.lastHdrResult = HdrRecordingResult.START_TIMEOUT
+                        retryCameraWithoutHdr()
+                    }
+                    recorder?.isUhdRequested == true -> retryCameraWithoutUhd()
+                    recorder?.videoStabilizationConfigured == true ->
+                        retryCameraWithoutStabilization()
+                }
+            }, STARTING_TIMEOUT_MS)
+        }
+    }
+
+    private fun retryCameraWithoutHdr() {
+        discardRecorder()
+        updateSnapshot(State.INITIALIZING)
+        createRecorder(attachedPreview, allowHdr = false)
+    }
+
+    private fun retryCameraWithoutStabilization() {
+        discardRecorder()
+        updateSnapshot(State.INITIALIZING)
+        createRecorder(attachedPreview, allowVideoStabilization = false, allowHdr = false)
+    }
+
+    private fun retryCameraWithoutUhd() {
+        uhdUnavailable = true
+        discardRecorder()
+        updateSnapshot(State.INITIALIZING)
+        publishNotice(getString(R.string.video_resolution_unavailable))
+        createRecorder(
+            attachedPreview,
+            allowVideoStabilization = false,
+            allowUhd = false,
+            allowHdr = false,
+        )
     }
 
     fun detachClient(client: Client? = this.client) {
@@ -306,6 +432,7 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
 
     fun startRecording() {
         carModeOwnsRecording = false
+        mainHandler.removeCallbacks(carSignalStopRunnable)
         startRecoveryAttempts = 0
         restartAfterCameraReady = false
         beginRecordingStart()
@@ -337,6 +464,16 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         if (thermalBitrateReduced) {
             publishNotice(getString(R.string.recording_thermal_reduced))
         }
+        if (recorderStabilizationPreference && !activeRecorder.videoStabilizationConfigured) {
+            publishNotice(getString(R.string.video_stabilization_unavailable))
+        }
+        if (recorderHdrPreference && !activeRecorder.videoHdrConfigured) {
+            val reason = appSettings.lastHdrResult?.takeUnless { it == HdrRecordingResult.ACTIVE }
+            publishNotice(
+                if (reason == null) getString(R.string.video_hdr_fallback)
+                else getString(R.string.hdr_result_fallback, getString(reason.message)),
+            )
+        }
         safetyStopReason = null
         sensorDebugSessionEnabled = appSettings.sensorDebugModeEnabled
         motionOverlaySessionEnabled = appSettings.longitudinalMotionOverlayEnabled
@@ -363,30 +500,35 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         activeRecorder.stopSession()
     }
 
-    fun armCarMode(): Boolean {
+    @StringRes
+    fun armCarMode(): Int? {
         if (snapshot.state == State.INITIALIZING || snapshot.state == State.STOPPING ||
             snapshot.state == State.ERROR
-        ) return false
-        if (carModeArmed) return true
+        ) return R.string.car_mode_unavailable
+        if (carModeArmed) return null
 
-        carModeArmed = true
-        carPowerConnected = snapshot.batteryCharging
-        carModeOwnsRecording = false
-        updateSnapshot(
-            snapshot.state,
-            carModeArmed = true,
-            carPowerConnected = carPowerConnected,
-        )
-        publishNotice(
-            getString(
-                if (carPowerConnected) R.string.car_mode_power_detected
-                else R.string.car_mode_waiting_power,
-            ),
-        )
-        if (carPowerConnected && snapshot.state == State.READY) {
-            startCarModeRecording()
+        val trigger = appSettings.carTrigger
+        if (trigger != AppSettings.CarTrigger.POWER) {
+            val signals = CarModeSignals(this, mainHandler, ::onCarSignalChanged) { message ->
+                disarmCarMode(stopManagedRecording = false)
+                publishNotice(getString(message))
+            }
+            val error = signals.start(appSettings, trigger)
+            if (error != null) {
+                signals.close()
+                return error
+            }
+            carSignals = signals
         }
-        return true
+        carTrigger = trigger
+        carSignalConnected = trigger == AppSettings.CarTrigger.POWER && externalPowerConnected
+        appSettings.carRearmPending = true
+        CarModeRecovery.cancel(this)
+        // The original prepare command ran before arming and returned START_NOT_STICKY.
+        startService(Intent(this, RecordingService::class.java).setAction(ACTION_KEEP_CAR_MODE))
+        publishNotice(getString(carStatusMessage()))
+        if (carSignalConnected) startCarModeRecording()
+        return null
     }
 
     fun disarmCarMode() {
@@ -394,17 +536,12 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
     }
 
     private fun disarmCarMode(stopManagedRecording: Boolean) {
+        if (!carModeArmed) return
         val shouldStop = stopManagedRecording && carModeOwnsRecording &&
             recorder?.isSessionRequested() == true
-        mainHandler.removeCallbacks(carPowerStopRunnable)
-        carModeArmed = false
-        carPowerConnected = false
-        carModeOwnsRecording = false
-        updateSnapshot(
-            snapshot.state,
-            carModeArmed = false,
-            carPowerConnected = false,
-        )
+        if (stopManagedRecording && carModeOwnsRecording) restartAfterCameraReady = false
+        clearCarMode()
+        updateSnapshot(snapshot.state, noticeMessage = null)
         if (shouldStop) {
             stopRecordingInternal()
         } else if (client == null && recorder?.isSessionRequested() != true) {
@@ -412,34 +549,57 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         }
     }
 
+    private fun clearCarMode() {
+        appSettings.carRearmPending = false
+        releaseCarTrigger()
+    }
+
+    private fun releaseCarTrigger() {
+        mainHandler.removeCallbacks(carSignalStopRunnable)
+        carSignals?.close()
+        carSignals = null
+        carTrigger = null
+        carSignalConnected = false
+        carModeOwnsRecording = false
+    }
+
     private fun startCarModeRecording() {
-        if (!carModeArmed || !carPowerConnected || snapshot.state != State.READY) return
+        if (!carModeArmed || !carSignalConnected || snapshot.state != State.READY) return
         startRecoveryAttempts = 0
         restartAfterCameraReady = false
         carModeOwnsRecording = beginRecordingStart()
     }
 
-    private fun onCarPowerChanged(connected: Boolean) {
-        if (!carModeArmed) return
-        if (carPowerConnected == connected) return
-        carPowerConnected = connected
-        updateSnapshot(snapshot.state, carPowerConnected = connected)
-        publishNotice(
-            getString(
-                if (connected) R.string.car_mode_power_detected
-                else R.string.car_mode_waiting_power,
-            ),
-        )
-        mainHandler.removeCallbacks(carPowerStopRunnable)
+    private fun onCarSignalChanged(connected: Boolean) {
+        if (!carModeArmed || carSignalConnected == connected) return
+        carSignalConnected = connected
+        publishNotice(getString(carStatusMessage()))
+        mainHandler.removeCallbacks(carSignalStopRunnable)
         if (connected) {
-            if (snapshot.state == State.READY && recorder?.isSessionRequested() != true) {
-                startCarModeRecording()
+            startCarModeRecording()
+        } else if (carModeOwnsRecording) {
+            if (carTrigger == AppSettings.CarTrigger.WIFI_BROADCAST) {
+                carSignalStopRunnable.run()
+            } else {
+                mainHandler.postDelayed(carSignalStopRunnable, CAR_SIGNAL_STOP_DELAY_MS)
             }
-        } else if (carModeOwnsRecording &&
-            (snapshot.state == State.STARTING || snapshot.state == State.RECORDING)
-        ) {
-            mainHandler.postDelayed(carPowerStopRunnable, CAR_POWER_STOP_DELAY_MS)
         }
+    }
+
+    @StringRes
+    private fun carStatusMessage(): Int = when (carTrigger) {
+        AppSettings.CarTrigger.BLUETOOTH_CONNECTION -> if (carSignalConnected) {
+            R.string.car_mode_bluetooth_connected
+        } else R.string.car_mode_waiting_bluetooth_connection
+        AppSettings.CarTrigger.WIFI_BROADCAST -> if (carSignalConnected) {
+            R.string.car_mode_wifi_broadcast_detected
+        } else R.string.car_mode_waiting_wifi_broadcast
+        AppSettings.CarTrigger.WIFI -> if (carSignalConnected) {
+            R.string.car_mode_wifi_connected
+        } else R.string.car_mode_waiting_wifi
+        AppSettings.CarTrigger.POWER, null -> if (carSignalConnected) {
+            R.string.car_mode_power_detected
+        } else R.string.car_mode_waiting_power
     }
 
     fun currentSnapshot(): Snapshot = snapshot
@@ -505,18 +665,19 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
             it.toCameraMode()
         }
         appSettings.cameraMode = selectedCamera
+        recorder?.hdrFailure?.let { appSettings.lastHdrResult = it }
         updateSnapshot(
             State.READY,
             durationNanos = 0L,
             selectedCamera = selectedCamera,
             availableCameraModes = availableCameraModes,
         )
+        reportVideoResolutionFallback()
+        if (applyIdleCapturePreferences()) return
         if (restartAfterCameraReady) {
             restartAfterCameraReady = false
             beginRecordingStart()
-        } else if (carModeArmed && carPowerConnected &&
-            recorder?.isSessionRequested() != true
-        ) {
+        } else if (recorder?.isSessionRequested() != true) {
             startCarModeRecording()
         }
     }
@@ -534,6 +695,7 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
     private fun onRecordingStarted(audioActive: Boolean) {
         cancelStartWatchdog()
         startRecoveryAttempts = 0
+        if (recorder?.videoHdrConfigured == true) appSettings.lastHdrResult = HdrRecordingResult.ACTIVE
         locationTelemetry.start()
         configureIncidentDetector()
         updateSnapshot(State.RECORDING, durationNanos = 0L, audioActive = audioActive)
@@ -638,6 +800,8 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
 
     private fun onError(message: String, throwable: Throwable?) {
         cancelStartWatchdog()
+        if (carModeArmed) clearCarMode()
+        restartAfterCameraReady = false
         locationTelemetry.stop()
         failPendingEvents()
         stopIncidentCapture()
@@ -675,18 +839,20 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
     private fun recoverTimedOutStart() {
         cancelStartWatchdog()
         val preview = attachedPreview
+        val allowVideoStabilization = recorder?.videoStabilizationConfigured != true
+        val hdrConfigured = recorder?.videoHdrConfigured == true
+        if (hdrConfigured) {
+            appSettings.lastHdrResult = recorder?.hdrFailure ?: HdrRecordingResult.START_TIMEOUT
+        }
+        val uhdRequested = recorder?.isUhdRequested == true && !hdrConfigured
+        if (uhdRequested) uhdUnavailable = true
         val shouldRetry = startRecoveryAttempts < MAX_START_RECOVERY_ATTEMPTS &&
             (preview != null || carModeArmed)
         startRecoveryAttempts += 1
         restartAfterCameraReady = shouldRetry
         discardRecorder()
 
-        if (!shouldRetry && carModeArmed) {
-            mainHandler.removeCallbacks(carPowerStopRunnable)
-            carModeArmed = false
-            carPowerConnected = false
-            carModeOwnsRecording = false
-        }
+        if (!shouldRetry && carModeArmed) clearCarMode()
 
         if (preview == null && !carModeArmed) {
             updateSnapshot(
@@ -706,7 +872,12 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
                 else R.string.recording_start_timeout,
             ),
         )
-        createRecorder(preview)
+        createRecorder(
+            preview,
+            allowVideoStabilization = allowVideoStabilization,
+            allowUhd = !uhdRequested,
+            allowHdr = false,
+        )
     }
 
     private fun discardRecorder() {
@@ -718,11 +889,8 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
 
     override fun onDestroy() {
         cancelStartWatchdog()
-        mainHandler.removeCallbacks(carPowerStopRunnable)
+        releaseCarTrigger()
         restartAfterCameraReady = false
-        carModeArmed = false
-        carPowerConnected = false
-        carModeOwnsRecording = false
         detachClient()
         discardRecorder()
         stopIncidentCapture()
@@ -730,7 +898,7 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         deviceHealthMonitor.close()
         sensorTelemetryRecorder.close()
         storageExecutor.shutdown()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if (prepared) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         mutableLibraryWriteBlocked.value = false
@@ -748,8 +916,6 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         batteryCharging: Boolean = snapshot.batteryCharging,
         thermalStatus: Int = snapshot.thermalStatus,
         audioActive: Boolean = snapshot.audioActive,
-        carModeArmed: Boolean = snapshot.carModeArmed,
-        carPowerConnected: Boolean = snapshot.carPowerConnected,
         noticeId: Long = snapshot.noticeId,
         noticeMessage: String? = snapshot.noticeMessage,
     ) {
@@ -765,7 +931,6 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
             thermalStatus = thermalStatus,
             audioActive = audioActive,
             carModeArmed = carModeArmed,
-            carPowerConnected = carPowerConnected,
             noticeId = noticeId,
             noticeMessage = noticeMessage,
         )
@@ -829,10 +994,7 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
             State.STOPPING -> safetyStopReason ?: getString(R.string.notification_stopping)
             State.ERROR -> snapshot.errorMessage ?: getString(R.string.notification_error)
             else -> when {
-                snapshot.carModeArmed -> snapshot.noticeMessage ?: getString(
-                    if (snapshot.carPowerConnected) R.string.car_mode_power_detected
-                    else R.string.car_mode_waiting_power,
-                )
+                snapshot.carModeArmed -> snapshot.noticeMessage ?: getString(carStatusMessage())
                 else -> snapshot.noticeMessage ?: getString(R.string.notification_ready)
             }
         }
@@ -931,6 +1093,51 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         if (snapshot.exposureMode != appSettings.exposureMode) {
             updateSnapshot(snapshot.state, exposureMode = appSettings.exposureMode)
         }
+        applyIdleCapturePreferences()
+    }
+
+    private fun applyIdleCapturePreferences(): Boolean {
+        if (snapshot.state != State.READY || recorder == null) return false
+        if (appSettings.videoResolution != AppSettings.VideoResolution.UHD) {
+            uhdUnavailable = false
+        }
+        val desiredWidth = if (
+            appSettings.videoResolution == AppSettings.VideoResolution.UHD && !uhdUnavailable
+        ) {
+            AppSettings.VideoResolution.UHD.width
+        } else {
+            AppSettings.VideoResolution.FHD.width
+        }
+        if (recorderStabilizationPreference == appSettings.videoStabilizationEnabled &&
+            recorderHdrPreference == appSettings.videoHdrEnabled &&
+            recorderVideoWidth == desiredWidth &&
+            recorderBitrateBps == appSettings.videoBitrateBps
+        ) {
+            return false
+        }
+        discardRecorder()
+        updateSnapshot(State.INITIALIZING)
+        createRecorder(attachedPreview)
+        return true
+    }
+
+    private fun reportVideoResolutionFallback() {
+        val activeRecorder = recorder ?: return
+        if (!activeRecorder.isUhdRequested) return
+        val width = activeRecorder.negotiatedVideoWidth
+        val height = activeRecorder.negotiatedVideoHeight
+        if (width <= 0 || height <= 0) return
+        if (width >= AppSettings.VideoResolution.UHD.width &&
+            height >= AppSettings.VideoResolution.UHD.height
+        ) {
+            return
+        }
+        if (lastVideoFallbackNoticeGeneration == recorderGeneration) return
+        lastVideoFallbackNoticeGeneration = recorderGeneration
+        uhdUnavailable = true
+        recorderVideoWidth = width
+        recorderVideoHeight = height
+        publishNotice(getString(R.string.video_resolution_fallback, width, height))
     }
 
     private fun onMotionSample(reading: IncidentMotionDetector.Reading) {
@@ -985,7 +1192,7 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         )
         incidentNoticeText = getString(R.string.notification_incident_capturing)
         val eventId = UUID.randomUUID().toString()
-        val triggeredAtMs = System.currentTimeMillis()
+        val triggeredAtMs = reading.wallTimeMs
         if (sensorDebugSessionEnabled) {
             sensorTelemetryRecorder.markEvent(
                 event = "INCIDENT",
@@ -1063,15 +1270,17 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
     }
 
     override fun onBatteryStateChanged(state: DeviceHealthMonitor.BatteryState) {
-        if (snapshot.batteryLevelPercent == state.levelPercent &&
-            snapshot.batteryCharging == state.charging
-        ) return
-        updateSnapshot(
-            snapshot.state,
-            batteryLevelPercent = state.levelPercent,
-            batteryCharging = state.charging,
-        )
-        onCarPowerChanged(state.charging)
+        externalPowerConnected = state.externalPowerConnected
+        if (snapshot.batteryLevelPercent != state.levelPercent ||
+            snapshot.batteryCharging != state.charging
+        ) {
+            updateSnapshot(
+                snapshot.state,
+                batteryLevelPercent = state.levelPercent,
+                batteryCharging = state.charging,
+            )
+        }
+        if (carTrigger == AppSettings.CarTrigger.POWER) onCarSignalChanged(externalPowerConnected)
     }
 
     override fun onThermalStatusChanged(status: Int) {
@@ -1196,6 +1405,7 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
             "dev.roadlens.dashcam.action.REFRESH_SETTINGS"
         const val ACTION_DISARM_CAR_MODE =
             "dev.roadlens.dashcam.action.DISARM_CAR_MODE"
+        private const val ACTION_KEEP_CAR_MODE = "dev.roadlens.dashcam.action.KEEP_CAR_MODE"
 
         const val DEFAULT_PROTECTION_MINUTES = 3
 
@@ -1208,7 +1418,7 @@ class RecordingService : Service(), LifecycleOwner, DeviceHealthMonitor.Listener
         private const val STORAGE_CHECK_INTERVAL_MS = 15_000L
         private const val STARTING_TIMEOUT_MS = 8_000L
         private const val MAX_START_RECOVERY_ATTEMPTS = 1
-        private const val CAR_POWER_STOP_DELAY_MS = 30_000L
+        private const val CAR_SIGNAL_STOP_DELAY_MS = 30_000L
         private const val THERMAL_BITRATE_SCALE = 0.65f
         private const val TAG = "RecordingService"
     }

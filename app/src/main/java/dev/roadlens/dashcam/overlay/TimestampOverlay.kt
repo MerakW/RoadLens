@@ -31,10 +31,12 @@ class TimestampOverlay(
     private val telemetryText: () -> String,
     private val motionReading: () -> LongitudinalMotion.Reading?,
     private val onError: (Throwable) -> Unit,
+    private val onHdrError: (Throwable) -> Unit,
 ) : AutoCloseable {
 
     private val thread = HandlerThread("RoadLensTimestampOverlay").apply { start() }
     private val handler = Handler(thread.looper)
+    private var closed = false
 
     private val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
@@ -67,8 +69,6 @@ class TimestampOverlay(
         textAlign = Paint.Align.CENTER
     }
 
-    private var firstFrameLogged = false
-
     val effect: OverlayEffect = OverlayEffect(
         CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE,
         0,
@@ -79,124 +79,122 @@ class TimestampOverlay(
         }
     ).apply {
         setOnDrawListener { frame ->
-            val canvas = frame.overlayCanvas
-            val cropRect = frame.cropRect
-
-            // CameraX may feed the effect a 4:3 buffer even when VideoCapture
-            // encodes 16:9 and PreviewView crops wider still. Keep the overlay
-            // inside the centered area visible in both outputs.
-            val visibleAspectRatio = previewAspectRatio()
-                .coerceIn(VIDEO_ASPECT_RATIO, MAX_PREVIEW_ASPECT_RATIO)
-            val visibleHeight = minOf(
-                cropRect.height().toFloat(),
-                cropRect.width().toFloat() / visibleAspectRatio
-            )
-            val visibleTop = cropRect.centerY() - (visibleHeight / 2f)
-            val visibleBottom = visibleTop + visibleHeight
-
-            if (!firstFrameLogged) {
-                firstFrameLogged = true
-                Log.i(
-                    TAG,
-                    "First overlay frame: size=${frame.size}, crop=$cropRect, " +
-                        "rotation=${frame.rotationDegrees}, mirrored=${frame.isMirroring}, " +
-                        "visibleAspectRatio=$visibleAspectRatio, " +
-                        "visibleY=$visibleTop..$visibleBottom"
-                )
-            }
-
-            // OverlayEffect reuses its overlay surface. Clear the previous draw.
-            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-
-            val timeText = formatter.format(Date())
-            val telemetryLines = telemetryText()
-                .lineSequence()
-                .filter(String::isNotBlank)
-                .take(MAX_TELEMETRY_LINES)
-                .toList()
-                .ifEmpty { listOf(context.getString(R.string.gps_standby)) }
-            val textSize = max(28f, visibleHeight * 0.036f)
-            textPaint.textSize = textSize
-
-            val horizontalMargin = cropRect.width() * 0.032f
-            val baseline = visibleBottom - (visibleHeight * 0.045f)
-            val padding = textSize * 0.34f
-
-            val timeMetrics = textPaint.fontMetrics
-            val timeWidth = textPaint.measureText(timeText)
-
-            val gpsTextSize = textSize * 0.72f
-            textPaint.textSize = gpsTextSize
-            val gpsMetrics = textPaint.fontMetrics
-            val telemetryWidth = telemetryLines.maxOf(textPaint::measureText)
-            val telemetryLineHeight = gpsTextSize * 1.18f
-            val lastTelemetryBaseline = baseline + timeMetrics.top - (textSize * 0.22f)
-            val firstTelemetryBaseline = lastTelemetryBaseline -
-                telemetryLineHeight * (telemetryLines.size - 1)
-            val telemetryBlockWidth = max(timeWidth, telemetryWidth) + (padding * 2f)
-            val telemetryX = if (frame.isMirroring) {
-                cropRect.right - horizontalMargin - telemetryBlockWidth + padding
-            } else {
-                cropRect.left + horizontalMargin + padding
-            }
-
-            canvas.drawRoundRect(
-                telemetryX - padding,
-                firstTelemetryBaseline + gpsMetrics.top - padding,
-                telemetryX + max(timeWidth, telemetryWidth) + padding,
-                baseline + timeMetrics.bottom + padding,
-                padding * 0.45f,
-                padding * 0.45f,
-                platePaint
-            )
-            telemetryLines.forEachIndexed { index, line ->
-                canvas.drawText(
-                    line,
-                    telemetryX,
-                    firstTelemetryBaseline + telemetryLineHeight * index,
-                    textPaint,
-                )
-            }
-            textPaint.textSize = textSize
-            canvas.drawText(timeText, telemetryX, baseline, textPaint)
-
-            brandingTextPaint.textSize = textSize * 0.58f
-            val brandingWidth = brandingTextPaint.measureText(BRANDING_TEXT)
-            val brandingMetrics = brandingTextPaint.fontMetrics
-            val brandingPaddingX = brandingTextPaint.textSize * 0.62f
-            val brandingPaddingY = brandingTextPaint.textSize * 0.38f
-            val brandingX = if (frame.isMirroring) {
-                cropRect.left + horizontalMargin + brandingPaddingX
-            } else {
-                cropRect.right - horizontalMargin - brandingWidth - brandingPaddingX
-            }
-            canvas.drawRoundRect(
-                brandingX - brandingPaddingX,
-                baseline + brandingMetrics.top - brandingPaddingY,
-                brandingX + brandingWidth + brandingPaddingX,
-                baseline + brandingMetrics.bottom + brandingPaddingY,
-                brandingPaddingY,
-                brandingPaddingY,
-                brandingPlatePaint,
-            )
-            canvas.drawText(BRANDING_TEXT, brandingX, baseline, brandingTextPaint)
-
-            motionReading()?.let { motion ->
-                drawMotion(
-                    canvas = canvas,
-                    reading = motion,
-                    edge = if (frame.isMirroring) {
-                        cropRect.left + horizontalMargin
-                    } else {
-                        cropRect.right - horizontalMargin
-                    },
-                    alignLeft = frame.isMirroring,
-                    bottom = baseline + brandingMetrics.top - brandingPaddingY - padding,
-                    textSize = textSize * 0.52f,
-                    railHeight = visibleHeight * 0.13f,
-                )
-            }
+            drawWatermark(frame.overlayCanvas, frame.cropRect, frame.isMirroring)
             true
+        }
+    }
+
+    private val hdrProcessor by lazy {
+        HlgOverlayProcessor(handler, ::drawWatermark, onHdrError)
+    }
+    private val hdrEffectDelegate = lazy {
+        hdrProcessor.effect
+    }
+    val hdrEffect: CameraEffect get() = hdrEffectDelegate.value
+
+    private fun drawWatermark(canvas: Canvas, cropRect: android.graphics.Rect, mirroring: Boolean) {
+        // CameraX may feed the effect a 4:3 buffer even when VideoCapture
+        // encodes 16:9 and PreviewView crops wider still. Keep the overlay
+        // inside the centered area visible in both outputs.
+        val visibleAspectRatio = previewAspectRatio()
+            .coerceIn(VIDEO_ASPECT_RATIO, MAX_PREVIEW_ASPECT_RATIO)
+        val visibleHeight = minOf(
+            cropRect.height().toFloat(),
+            cropRect.width().toFloat() / visibleAspectRatio
+        )
+        val visibleTop = cropRect.centerY() - (visibleHeight / 2f)
+        val visibleBottom = visibleTop + visibleHeight
+
+        // OverlayEffect reuses its overlay surface. Clear the previous draw.
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+
+        val timeText = formatter.format(Date())
+        val telemetryLines = telemetryText()
+            .lineSequence()
+            .filter(String::isNotBlank)
+            .take(MAX_TELEMETRY_LINES)
+            .toList()
+            .ifEmpty { listOf(context.getString(R.string.gps_standby)) }
+        val textSize = max(28f, visibleHeight * 0.036f)
+        textPaint.textSize = textSize
+
+        val horizontalMargin = cropRect.width() * 0.032f
+        val baseline = visibleBottom - (visibleHeight * 0.045f)
+        val padding = textSize * 0.34f
+
+        val timeMetrics = textPaint.fontMetrics
+        val timeWidth = textPaint.measureText(timeText)
+
+        val gpsTextSize = textSize * 0.72f
+        textPaint.textSize = gpsTextSize
+        val gpsMetrics = textPaint.fontMetrics
+        val telemetryWidth = telemetryLines.maxOf(textPaint::measureText)
+        val telemetryLineHeight = gpsTextSize * 1.18f
+        val lastTelemetryBaseline = baseline + timeMetrics.top - (textSize * 0.22f)
+        val firstTelemetryBaseline = lastTelemetryBaseline -
+            telemetryLineHeight * (telemetryLines.size - 1)
+        val telemetryBlockWidth = max(timeWidth, telemetryWidth) + (padding * 2f)
+        val telemetryX = if (mirroring) {
+            cropRect.right - horizontalMargin - telemetryBlockWidth + padding
+        } else {
+            cropRect.left + horizontalMargin + padding
+        }
+
+        canvas.drawRoundRect(
+            telemetryX - padding,
+            firstTelemetryBaseline + gpsMetrics.top - padding,
+            telemetryX + max(timeWidth, telemetryWidth) + padding,
+            baseline + timeMetrics.bottom + padding,
+            padding * 0.45f,
+            padding * 0.45f,
+            platePaint
+        )
+        telemetryLines.forEachIndexed { index, line ->
+            canvas.drawText(
+                line,
+                telemetryX,
+                firstTelemetryBaseline + telemetryLineHeight * index,
+                textPaint,
+            )
+        }
+        textPaint.textSize = textSize
+        canvas.drawText(timeText, telemetryX, baseline, textPaint)
+
+        brandingTextPaint.textSize = textSize * 0.58f
+        val brandingWidth = brandingTextPaint.measureText(BRANDING_TEXT)
+        val brandingMetrics = brandingTextPaint.fontMetrics
+        val brandingPaddingX = brandingTextPaint.textSize * 0.62f
+        val brandingPaddingY = brandingTextPaint.textSize * 0.38f
+        val brandingX = if (mirroring) {
+            cropRect.left + horizontalMargin + brandingPaddingX
+        } else {
+            cropRect.right - horizontalMargin - brandingWidth - brandingPaddingX
+        }
+        canvas.drawRoundRect(
+            brandingX - brandingPaddingX,
+            baseline + brandingMetrics.top - brandingPaddingY,
+            brandingX + brandingWidth + brandingPaddingX,
+            baseline + brandingMetrics.bottom + brandingPaddingY,
+            brandingPaddingY,
+            brandingPaddingY,
+            brandingPlatePaint,
+        )
+        canvas.drawText(BRANDING_TEXT, brandingX, baseline, brandingTextPaint)
+
+        motionReading()?.let { motion ->
+            drawMotion(
+                canvas = canvas,
+                reading = motion,
+                edge = if (mirroring) {
+                    cropRect.left + horizontalMargin
+                } else {
+                    cropRect.right - horizontalMargin
+                },
+                alignLeft = mirroring,
+                bottom = baseline + brandingMetrics.top - brandingPaddingY - padding,
+                textSize = textSize * 0.52f,
+                railHeight = visibleHeight * 0.13f,
+            )
         }
     }
 
@@ -263,9 +261,16 @@ class TimestampOverlay(
         canvas.drawText(value, centerX, bottom - pad, motionTextPaint)
     }
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         effect.close()
-        thread.quitSafely()
+        if (hdrEffectDelegate.isInitialized()) {
+            hdrProcessor.close { thread.quitSafely() }
+        } else {
+            thread.quitSafely()
+        }
     }
 
     companion object {

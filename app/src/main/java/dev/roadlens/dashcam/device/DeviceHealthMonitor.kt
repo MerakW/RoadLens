@@ -19,6 +19,7 @@ class DeviceHealthMonitor(
     data class BatteryState(
         val levelPercent: Int?,
         val charging: Boolean,
+        val externalPowerConnected: Boolean,
     )
 
     interface Listener {
@@ -101,6 +102,7 @@ class DeviceHealthMonitor(
             levelPercent = percent,
             charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL,
+            externalPowerConnected = getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0,
         )
     }
 

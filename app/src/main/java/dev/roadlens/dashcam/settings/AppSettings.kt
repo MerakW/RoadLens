@@ -1,6 +1,7 @@
 package dev.roadlens.dashcam.settings
 
 import android.content.Context
+import dev.roadlens.dashcam.camera.HdrRecordingResult
 
 /** Persistent user-facing settings for the recording and display services. */
 class AppSettings(context: Context) {
@@ -73,6 +74,47 @@ class AppSettings(context: Context) {
             preferences.edit().putBoolean(KEY_AUDIO_RECORDING_ENABLED, value).apply()
         }
 
+    var videoStabilizationEnabled: Boolean
+        get() = preferences.getBoolean(KEY_VIDEO_STABILIZATION_ENABLED, false)
+        set(value) {
+            preferences.edit().putBoolean(KEY_VIDEO_STABILIZATION_ENABLED, value).apply()
+        }
+
+    var videoResolution: VideoResolution
+        get() = VideoResolution.fromId(preferences.getString(KEY_VIDEO_RESOLUTION, null))
+        set(value) {
+            preferences.edit().putString(KEY_VIDEO_RESOLUTION, value.id).apply()
+        }
+
+    var videoHdrEnabled: Boolean
+        get() = preferences.getBoolean(KEY_VIDEO_HDR_ENABLED, false)
+        set(value) {
+            preferences.edit().putBoolean(KEY_VIDEO_HDR_ENABLED, value).apply()
+        }
+
+    internal var lastHdrResult: HdrRecordingResult?
+        get() = preferences.getString(KEY_LAST_HDR_RESULT, null)?.let { name ->
+            HdrRecordingResult.entries.firstOrNull { it.name == name }
+        }
+        set(value) {
+            preferences.edit().putString(KEY_LAST_HDR_RESULT, value?.name).apply()
+        }
+
+    /** 0 selects the per-resolution default; otherwise a VIDEO_BITRATE_OPTIONS_MBPS preset. */
+    var videoBitrateMbps: Int
+        get() = preferences.getInt(KEY_VIDEO_BITRATE_MBPS, AUTO_BITRATE_MBPS)
+            .takeIf { it == AUTO_BITRATE_MBPS || it in VIDEO_BITRATE_OPTIONS_MBPS }
+            ?: AUTO_BITRATE_MBPS
+        set(value) {
+            val safeValue = value
+                .takeIf { it == AUTO_BITRATE_MBPS || it in VIDEO_BITRATE_OPTIONS_MBPS }
+                ?: AUTO_BITRATE_MBPS
+            preferences.edit().putInt(KEY_VIDEO_BITRATE_MBPS, safeValue).apply()
+        }
+
+    val videoBitrateBps: Int
+        get() = videoBitrateMbps * 1_000_000
+
     var sensorDebugModeEnabled: Boolean
         get() = preferences.getBoolean(KEY_SENSOR_DEBUG_MODE_ENABLED, false)
         set(value) {
@@ -126,6 +168,64 @@ class AppSettings(context: Context) {
             preferences.edit().putBoolean(KEY_RECORDING_GALLERY_MODE, value).apply()
         }
 
+    var carTrigger: CarTrigger
+        get() {
+            val id = preferences.getString(KEY_CAR_TRIGGER, null)
+            // Two earlier builds shared "bluetooth" for different trigger types.
+            if (id == "bluetooth") {
+                return if (preferences.getString(KEY_LEGACY_BLE_NAME, null).isNullOrBlank()) {
+                    CarTrigger.BLUETOOTH_CONNECTION
+                } else {
+                    CarTrigger.WIFI_BROADCAST
+                }
+            }
+            if (id == "ble_signal") return CarTrigger.WIFI_BROADCAST
+            return CarTrigger.entries.firstOrNull { it.id == id } ?: CarTrigger.POWER
+        }
+        set(value) {
+            preferences.edit().putString(KEY_CAR_TRIGGER, value.id).apply()
+        }
+
+    var carBluetoothDevice: BluetoothTarget?
+        get() {
+            val address = preferences.getString(KEY_CAR_BLUETOOTH_ADDRESS, null) ?: return null
+            val name = preferences.getString(KEY_CAR_BLUETOOTH_NAME, null) ?: address
+            return BluetoothTarget(address, name)
+        }
+        set(value) {
+            preferences.edit()
+                .putString(KEY_CAR_BLUETOOTH_ADDRESS, value?.address)
+                .putString(KEY_CAR_BLUETOOTH_NAME, value?.name)
+                .apply()
+        }
+
+    var carWifiBroadcastSsid: String?
+        get() = preferences.getString(KEY_CAR_WIFI_BROADCAST_SSID, null)
+        set(value) {
+            preferences.edit().putString(KEY_CAR_WIFI_BROADCAST_SSID, value).apply()
+        }
+
+    var carWifiSsid: String?
+        get() = preferences.getString(KEY_CAR_WIFI_SSID, null)
+        set(value) {
+            preferences.edit().putString(KEY_CAR_WIFI_SSID, value).apply()
+        }
+
+    var carRearmPending: Boolean
+        get() = preferences.getBoolean(KEY_CAR_REARM_PENDING, false)
+        set(value) {
+            preferences.edit().putBoolean(KEY_CAR_REARM_PENDING, value).apply()
+        }
+
+    enum class CarTrigger(val id: String) {
+        POWER("power"),
+        BLUETOOTH_CONNECTION("bluetooth_connection"),
+        WIFI_BROADCAST("wifi_broadcast"),
+        WIFI("wifi"),
+    }
+
+    data class BluetoothTarget(val address: String, val name: String)
+
     enum class CameraMode(val id: String) {
         REAR_MAIN("rear"),
         REAR_ULTRA_WIDE("rear_ultra_wide"),
@@ -145,6 +245,16 @@ class AppSettings(context: Context) {
         companion object {
             fun fromId(id: String?): ExposureMode =
                 entries.firstOrNull { it.id == id } ?: GLARE_REDUCTION
+        }
+    }
+
+    enum class VideoResolution(val id: String, val width: Int, val height: Int) {
+        FHD("fhd", 1920, 1080),
+        UHD("uhd", 3840, 2160);
+
+        companion object {
+            fun fromId(id: String?): VideoResolution =
+                entries.firstOrNull { it.id == id } ?: FHD
         }
     }
 
@@ -174,6 +284,11 @@ class AppSettings(context: Context) {
     companion object {
         val SAVER_DELAY_OPTIONS_SECONDS = intArrayOf(15, 30, 60)
         val MANUAL_SAVE_OPTIONS_MINUTES = intArrayOf(1, 3, 5)
+        val VIDEO_BITRATE_OPTIONS_MBPS = intArrayOf(0, 12, 16, 24, 40)
+
+        const val AUTO_BITRATE_MBPS = 0
+        const val DEFAULT_VIDEO_RESOLUTION_BITRATE_MBPS = 8
+        const val UHD_VIDEO_RESOLUTION_BITRATE_MBPS = 40
 
         const val MIN_BRIGHTNESS_PERCENT = 4
         const val MAX_BRIGHTNESS_PERCENT = 15
@@ -193,6 +308,11 @@ class AppSettings(context: Context) {
         private const val KEY_AUTOMATIC_INCIDENT_PROTECTION =
             "automatic_incident_protection"
         private const val KEY_AUDIO_RECORDING_ENABLED = "audio_recording_enabled"
+        private const val KEY_VIDEO_STABILIZATION_ENABLED = "video_stabilization_enabled"
+        private const val KEY_VIDEO_RESOLUTION = "video_resolution"
+        private const val KEY_VIDEO_HDR_ENABLED = "video_hdr_enabled"
+        private const val KEY_LAST_HDR_RESULT = "last_hdr_result"
+        private const val KEY_VIDEO_BITRATE_MBPS = "video_bitrate_mbps"
         private const val KEY_SENSOR_DEBUG_MODE_ENABLED = "sensor_debug_mode_enabled"
         private const val KEY_LONGITUDINAL_MOTION_OVERLAY = "longitudinal_motion_overlay"
         private const val KEY_INCIDENT_SENSITIVITY = "incident_sensitivity"
@@ -200,6 +320,13 @@ class AppSettings(context: Context) {
         private const val KEY_EXPOSURE_MODE = "exposure_mode"
         private const val KEY_DEFAULT_MEDIA_LIBRARY_TAB = "default_media_library_tab"
         private const val KEY_RECORDING_GALLERY_MODE = "recording_gallery_mode"
+        private const val KEY_CAR_TRIGGER = "car_trigger"
+        private const val KEY_CAR_BLUETOOTH_ADDRESS = "car_bluetooth_address"
+        private const val KEY_CAR_BLUETOOTH_NAME = "car_bluetooth_name"
+        private const val KEY_LEGACY_BLE_NAME = "car_bluetooth_broadcast_name"
+        private const val KEY_CAR_WIFI_BROADCAST_SSID = "car_wifi_broadcast_ssid"
+        private const val KEY_CAR_WIFI_SSID = "car_wifi_ssid"
+        private const val KEY_CAR_REARM_PENDING = "car_rearm_pending"
         private const val GIB = 1024L * 1024L * 1024L
     }
 }
