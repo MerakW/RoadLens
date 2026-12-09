@@ -285,4 +285,16 @@
     <string name="saver_incident_detected">正在保存事件</string>
     <string name="saver_incident_saved">已保存事件</string>
     <string name="saver_incident_failed">事件保存失败</string>
+    <string name="vehicle_analysis">分析</string>
+    <string name="vehicle_analysis_stop">取消</string>
+    <string name="vehicle_analysis_progress">正在分析车辆 · %1$d%%</string>
+    <string name="vehicle_analysis_failed">无法分析这段录像。</string>
+    <string name="vehicle_analysis_empty">这段录像中没有跟踪到车辆。</string>
+    <string name="vehicle_boxes_show">显示检测框</string>
+    <string name="vehicle_boxes_hide">隐藏检测框</string>
+    <string name="vehicle_track_label">%1$s #%2$d</string>
+    <string name="vehicle_car">小汽车</string>
+    <string name="vehicle_motorcycle">摩托车</string>
+    <string name="vehicle_bus">巴士</string>
+    <string name="vehicle_truck">货车</string>
 </resources>

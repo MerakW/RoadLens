@@ -170,6 +170,24 @@
                         app:resize_mode="fit"
                         app:show_buffering="when_playing" />
 
+                    <dev.roadlens.dashcam.VehicleBoxesView
+                        android:id="@+id/vehicleBoxes"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no" />
+
+                    <TextView
+                        android:id="@+id/vehicleAnalysisProgress"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center"
+                        android:accessibilityLiveRegion="polite"
+                        android:gravity="center"
+                        android:paddingHorizontal="16dp"
+                        android:textAppearance="?attr/textAppearanceTitleSmall"
+                        android:textColor="@color/roadlens_on_surface"
+                        android:visibility="gone" />
+
                     <TextView
                         android:id="@+id/emptyText"
                         android:layout_width="wrap_content"
@@ -235,6 +253,19 @@
         android:orientation="horizontal"
         android:paddingHorizontal="12dp"
         android:visibility="gone">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/vehicleAnalysisButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:paddingHorizontal="4dp"
+            android:singleLine="true"
+            android:text="@string/vehicle_analysis"
+            android:visibility="gone"
+            app:cornerRadius="@dimen/shape_control_corner_radius" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/shareButton"

@@ -62,6 +62,7 @@ class RecordingsActivity : AppCompatActivity() {
     private lateinit var adapter: RecordingListAdapter
     private lateinit var placeNameResolver: PlaceNameResolver
     private lateinit var player: ExoPlayer
+    private lateinit var vehicleReview: VehicleReview
     private lateinit var settings: AppSettings
     private var recordings: List<SegmentStore.StoredRecording> = emptyList()
     private var selectedRecording: SegmentStore.StoredRecording? = null
@@ -123,6 +124,7 @@ class RecordingsActivity : AppCompatActivity() {
             })
             binding.playerView.player = it
         }
+        vehicleReview = VehicleReview(this, binding, player, ::showFeedback, ::updateActionAvailability)
         resetPlayerPresentation()
 
         binding.recordingsToolbar.setNavigationOnClickListener { navigateBack() }
@@ -214,6 +216,7 @@ class RecordingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        vehicleReview.resume()
         updatePresentation()
     }
 
@@ -317,9 +320,13 @@ class RecordingsActivity : AppCompatActivity() {
         val actionsEnabled = (checkedPaths.isNotEmpty() || selectedRecording != null) &&
             !operationInProgress
         binding.shareButton.isEnabled = actionsEnabled
-        binding.exportButton.isEnabled = actionsEnabled &&
+        binding.exportButton.isEnabled = actionsEnabled && !vehicleReview.isAnalyzing &&
             (checkedPaths.size <= 1 || !RecordingService.libraryWriteBlocked)
-        binding.deleteButton.isEnabled = actionsEnabled && !RecordingService.libraryWriteBlocked
+        binding.deleteButton.isEnabled = actionsEnabled && !vehicleReview.isAnalyzing &&
+            !RecordingService.libraryWriteBlocked
+        vehicleReview.updateAvailability(
+            selectedRecording != null && actionsEnabled && !RecordingService.libraryWriteBlocked,
+        )
     }
 
     private fun updatePlaybackLayout() {
@@ -350,7 +357,12 @@ class RecordingsActivity : AppCompatActivity() {
             if (landscape) ViewGroup.LayoutParams.WRAP_CONTENT else dp(64),
             0f,
         )
-        listOf(binding.shareButton, binding.exportButton, binding.deleteButton)
+        listOfNotNull(
+            binding.vehicleAnalysisButton.takeIf { selectedRecording != null },
+            binding.shareButton,
+            binding.exportButton,
+            binding.deleteButton,
+        )
             .forEachIndexed { index, button ->
                 button.setPaneSize(
                     if (landscape) ViewGroup.LayoutParams.MATCH_PARENT else 0,
@@ -466,6 +478,7 @@ class RecordingsActivity : AppCompatActivity() {
         autoPlay: Boolean = true,
     ) {
         selectedRecording = recording
+        vehicleReview.select(recording.file)
         videoAspectRatio = VIDEO_ASPECT_RATIO
         adapter.highlight(recording)
         binding.playerView.visibility = View.VISIBLE
@@ -801,6 +814,7 @@ class RecordingsActivity : AppCompatActivity() {
 
     @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
     private fun resetPlayerPresentation() {
+        vehicleReview.select(null)
         player.stop()
         player.clearMediaItems()
         binding.playerView.hideController()
@@ -930,6 +944,7 @@ class RecordingsActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        vehicleReview.pause()
         player.pause()
         super.onStop()
     }
@@ -938,6 +953,7 @@ class RecordingsActivity : AppCompatActivity() {
         feedbackDismissRunnable?.let(binding.recordingsRoot::removeCallbacks)
         activeFeedback?.dismiss()
         activeFeedback = null
+        vehicleReview.close()
         binding.playerView.player = null
         player.release()
         adapter.close()

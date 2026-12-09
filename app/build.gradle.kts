@@ -10,13 +10,17 @@ android {
         applicationId = "dev.roadlens.dashcam"
         minSdk = 28
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.0.0"
+        versionCode = 6
+        versionName = "1.1.0-dev"
     }
 
     buildFeatures {
         buildConfig = true
         viewBinding = true
+    }
+
+    androidResources {
+        noCompress += "tflite"
     }
 
     compileOptions {
@@ -32,6 +36,7 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation("androidx.media3:media3-exoplayer:1.11.0")
     implementation("androidx.media3:media3-ui:1.11.0")
+    implementation("com.google.ai.edge.litert:litert:1.4.2")
 
     val cameraX = "1.6.2"
     implementation("androidx.camera:camera-core:$cameraX")

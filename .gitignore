@@ -19,6 +19,8 @@ local.properties
 !README.md
 !README.zh-CN.md
 *.txt
+!app/src/main/assets/adas/LICENSE-APACHE-2.0.txt
+!app/src/main/assets/adas/NOTICE.txt
 !CMakeLists.txt
 !requirements.txt
 /docs/

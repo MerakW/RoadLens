@@ -287,4 +287,16 @@
     <string name="saver_incident_detected">INCIDENT · SAVING</string>
     <string name="saver_incident_saved">INCIDENT · SAVED</string>
     <string name="saver_incident_failed">INCIDENT · FAILED</string>
+    <string name="vehicle_analysis">Analyze</string>
+    <string name="vehicle_analysis_stop">Cancel</string>
+    <string name="vehicle_analysis_progress">Analyzing vehicles · %1$d%%</string>
+    <string name="vehicle_analysis_failed">Vehicle analysis could not read this recording.</string>
+    <string name="vehicle_analysis_empty">No vehicles were tracked in this recording.</string>
+    <string name="vehicle_boxes_show">Show boxes</string>
+    <string name="vehicle_boxes_hide">Hide boxes</string>
+    <string name="vehicle_track_label">%1$s #%2$d</string>
+    <string name="vehicle_car">Car</string>
+    <string name="vehicle_motorcycle">Motorcycle</string>
+    <string name="vehicle_bus">Bus</string>
+    <string name="vehicle_truck">Truck</string>
 </resources>

@@ -1,0 +1,9 @@
+EfficientDet Lite0 V1 with detection metadata, published by TensorFlow.
+https://www.kaggle.com/models/tensorflow/efficientdet/tfLite/lite0-detection-metadata/1
+SHA-256: 2e04c53bfeac0ac2a30c057c7e2a777594ce39baaac35a92f74fb1e8c4fc4e0b
+
+LiteRT 1.4.2, published by Google AI Edge.
+https://github.com/google-ai-edge/LiteRT
+
+The model and runtime are licensed under the Apache License, Version 2.0.
+See LICENSE-APACHE-2.0.txt.

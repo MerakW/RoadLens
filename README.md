@@ -43,7 +43,7 @@ Stages 1–5 cover the v1.0 dashcam; Stages 6–7 are later experimental extensi
 | **5A** | Reliability hardening (battery/thermal/storage guards, orphan recovery, `STARTING` watchdog), synced AAC-LC audio, axis-aware IMU scoring, 1/3/5-min save, 50 Hz debug HUD/CSV | 🧪 Implemented · Device Acceptance Pending |
 | **5B** | Opt-in Car Mode with power, Bluetooth connection, Wi-Fi detection or connection, and an interruption reminder | 🧪 Triggers and reminder implemented · Road acceptance pending |
 | **5C** | Gallery grid + batch ops, `ACCEL`/`COAST`/`DECEL` overlay, `zh-Hans` & adaptive icon (`v0.1.1`), opt-in 4K + selectable bitrate (`v0.1.3`); on-road IMU calibration, Auto EV, AF crop study, 1–2 h endurance | 🚧 In Progress |
-| **6** | Experimental monocular ADAS | 🔬 Separate development |
+| **6** | Experimental monocular ADAS (offline vehicle detection and tracking in Recordings) | 🚧 Device acceptance pending |
 | **7** | Experimental dual-camera depth (calibration, rectification, disparity/depth on supported hardware) | 🔬 Planned |
 
 ### Stage 5 verification
@@ -96,6 +96,8 @@ app/src/main/java/dev/roadlens/dashcam/
 ```
 
 ## Build & Install
+
+This branch adds offline vehicle review. With recording stopped, open a clip in Recordings and tap **Analyze** to show vehicle boxes and tracking IDs during playback. See the bundled [model and runtime attribution](app/src/main/assets/adas/NOTICE.txt).
 
 Download the signed [v1.0.0 APK](https://github.com/MerakW/RoadLens/releases/tag/v1.0.0) from GitHub Releases. If you installed an earlier debug APK, export the clips you want to keep before uninstalling it. Android requires matching signing certificates for in-place updates, and uninstalling clears the private library.
 
